@@ -100,7 +100,9 @@ test('content scripts avoid unsafe innerHTML assignment', () => {
 test('background worker syncs from local daemon with offline-first fallback', () => {
   const src = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
   assert.ok(src.includes('127.0.0.1:47321/api/v1/policy'));
+  assert.ok(src.includes('127.0.0.1:47321/api/v1/analytics/event'));
   assert.ok(src.includes('daemonConnected: false'));
+  assert.ok(src.includes('reportBlockedEvent'));
 });
 
 test('content-youtube.js injects Shorts/Home CSS and blocks /shorts/ URLs', async () => {

@@ -1,4 +1,5 @@
 const DAEMON_POLICY_URL = 'http://127.0.0.1:47321/api/v1/policy';
+const DAEMON_ANALYTICS_URL = 'http://127.0.0.1:47321/api/v1/analytics/event';
 const SYNC_ALARM = 'aperto-daemon-sync';
 
 const DEFAULT_SETTINGS = {
@@ -69,12 +70,34 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+async function reportBlockedEvent(platform, domain) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1000);
+    await fetch(DAEMON_ANALYTICS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: platform ?? 'browser', domain: domain ?? '' }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+  } catch {
+    // Offline-first: local storage count is already incremented.
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'APERTO_INCREMENT_BLOCKED') {
     chrome.storage.local.get('apertoSettings').then(async (data) => {
       const settings = data.apertoSettings ?? DEFAULT_SETTINGS;
       const updated = { ...settings, blockedTodayCount: (settings.blockedTodayCount ?? 0) + 1 };
       await chrome.storage.local.set({ apertoSettings: updated });
+      const rawUrl = sender?.tab?.url ?? message?.url ?? '';
+      let domain = message?.domain ?? '';
+      if (!domain && rawUrl) {
+        try { domain = new URL(rawUrl).hostname; } catch { /* ignore */ }
+      }
+      reportBlockedEvent(message?.platform ?? 'browser', domain);
       sendResponse({ ok: true, count: updated.blockedTodayCount });
     });
     return true;

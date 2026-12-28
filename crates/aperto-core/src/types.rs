@@ -264,6 +264,15 @@ pub struct SignedReleaseToken {
     pub signature_hex: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsState {
+    pub total_blocked: u64,
+    pub blocked_by_platform: std::collections::BTreeMap<String, u64>,
+    pub blocked_by_domain: std::collections::BTreeMap<String, u64>,
+    pub daily_counts: std::collections::BTreeMap<String, u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApertoConfig {
@@ -277,6 +286,8 @@ pub struct ApertoConfig {
     pub schedule_windows: Vec<ScheduleWindow>,
     pub allowance: DailyAllowanceState,
     pub commitment: Option<Commitment>,
+    #[serde(default)]
+    pub analytics: AnalyticsState,
 }
 
 impl Default for ApertoConfig {
@@ -379,6 +390,7 @@ impl Default for ApertoConfig {
                 last_reset_key: Utc::now().format("%Y-%m-%d").to_string(),
             },
             commitment: None,
+            analytics: AnalyticsState::default(),
         }
     }
 }

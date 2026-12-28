@@ -1,7 +1,7 @@
 const STORAGE_KEY = 'aperto_desktop_state_v1';
 const DAEMON_BASE = 'http://127.0.0.1:47321/api/v1';
 
-let daemonStatus = { connected: false, os: null, arch: null, version: null, hostsFilePath: null, lastScan: null, hostsPreview: null };
+let daemonStatus = { connected: false, os: null, arch: null, version: null, hostsFilePath: null, lastScan: null, hostsPreview: null, analytics: null };
 
 async function daemonFetch(path, options = {}) {
   const controller = new AbortController();
@@ -44,6 +44,10 @@ async function probeDaemon() {
         state.allowance.limitMinutes = cfg.data.allowance.dailyLimitMinutes ?? state.allowance.limitMinutes;
       }
       save();
+    }
+    const analytics = await daemonFetch('/analytics');
+    if (analytics.ok && analytics.data?.ok) {
+      daemonStatus.analytics = analytics.data;
     }
   } else {
     daemonStatus.connected = false;
@@ -224,7 +228,7 @@ function renderDashboard() {
       <div class="card">
         <div class="kpi-label">Active Streak</div>
         <div class="kpi-val">${state.streakDays} days</div>
-        <div class="kpi-sub">Consistent goal-aligned sessions</div>
+        <div class="kpi-sub">${daemonStatus.analytics ? `${daemonStatus.analytics.blockedToday ?? 0} distractions blocked today (${daemonStatus.analytics.totalBlocked ?? 0} total)` : 'Consistent goal-aligned sessions'}</div>
       </div>
       <div class="card">
         <div class="kpi-label">Today's Tasks</div>

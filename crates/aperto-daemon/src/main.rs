@@ -10,8 +10,9 @@ use std::thread;
 
 use aperto_core::{
     activate_commitment, classify_candidate, evaluate_schedule, generate_trusted_keypair,
-    is_commitment_locked, load_or_default, save_atomic, verify_and_apply_release_token,
-    ApertoConfig, ContentCandidate, SignedReleaseToken,
+    is_commitment_locked, issue_signed_release_token, load_or_default, save_atomic,
+    verify_and_apply_release_token, ApertoConfig, ContentCandidate, ReleaseType,
+    SignedReleaseToken,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -33,18 +34,64 @@ fn default_backup_path() -> PathBuf {
     default_config_path().with_file_name("hosts.backup")
 }
 
+fn has_origin_prefix(origin: &str, prefix: &str) -> bool {
+    if let Some(rest) = origin.strip_prefix(prefix) {
+        rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')
+    } else {
+        false
+    }
+}
+
+fn is_allowed_origin(origin: Option<&str>) -> bool {
+    match origin {
+        None => true,
+        Some(o) => {
+            has_origin_prefix(o, "http://127.0.0.1")
+                || has_origin_prefix(o, "http://localhost")
+                || o.starts_with("chrome-extension://")
+                || o.starts_with("moz-extension://")
+                || o.starts_with("tauri://")
+        }
+    }
+}
+
 fn allowed_origin(origin: Option<&str>) -> String {
     if let Some(o) = origin {
-        if o.starts_with("http://127.0.0.1")
-            || o.starts_with("http://localhost")
-            || o.starts_with("chrome-extension://")
-            || o.starts_with("moz-extension://")
-            || o.starts_with("tauri://")
-        {
+        if is_allowed_origin(Some(o)) {
             return o.to_string();
         }
     }
     "http://127.0.0.1".to_string()
+}
+
+fn is_weakening_locked_config(current: &ApertoConfig, next: &ApertoConfig) -> Option<&'static str> {
+    if current.enabled && !next.enabled {
+        return Some("Commitment Lock is active. Disabling enforcement requires a valid Ed25519 release token from your trusted contact.");
+    }
+    for domain in &current.blocked_domains {
+        let low = domain.to_ascii_lowercase();
+        if !next.blocked_domains.iter().any(|d| d.to_ascii_lowercase() == low) {
+            return Some("Commitment Lock is active. Removing blocked domains requires a valid Ed25519 release token.");
+        }
+    }
+    for rule in &current.app_rules {
+        if rule.decision == aperto_core::FilterDecision::Block
+            && !next
+                .app_rules
+                .iter()
+                .any(|r| r.id == rule.id && r.decision == aperto_core::FilterDecision::Block)
+        {
+            return Some("Commitment Lock is active. Removing blocked app rules requires a valid Ed25519 release token.");
+        }
+    }
+    None
+}
+
+fn is_json_content_type(content_type: Option<&str>) -> bool {
+    match content_type {
+        None => true,
+        Some(ct) => ct.trim().to_ascii_lowercase().starts_with("application/json"),
+    }
 }
 
 fn send_json(stream: &mut TcpStream, status: &str, body: &str, origin: Option<&str>) {
@@ -147,7 +194,7 @@ fn handle_request(
     let method = req_tokens.next().unwrap_or("");
     let path = req_tokens.next().unwrap_or("/").split('?').next().unwrap_or("/");
 
-    let origin = header_lines.find_map(|line| {
+    let origin = header_block.lines().skip(1).find_map(|line| {
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("origin:") {
             Some(line[7..].trim().to_string())
@@ -155,11 +202,49 @@ fn handle_request(
             None
         }
     });
+    let content_type = header_block.lines().skip(1).find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("content-type:") {
+            Some(line[13..].trim().to_string())
+        } else {
+            None
+        }
+    });
     let origin_ref = origin.as_deref();
 
     if method == "OPTIONS" {
+        if !is_allowed_origin(origin_ref) {
+            send_json(
+                &mut stream,
+                "403 Forbidden",
+                r#"{"ok":false,"error":"Origin not allowed"}"#,
+                None,
+            );
+            return;
+        }
         send_json(&mut stream, "204 No Content", "", origin_ref);
         return;
+    }
+
+    if matches!(method, "POST" | "PUT") {
+        if !is_allowed_origin(origin_ref) {
+            send_json(
+                &mut stream,
+                "403 Forbidden",
+                r#"{"ok":false,"error":"Cross-origin mutation rejected"}"#,
+                None,
+            );
+            return;
+        }
+        if !body.is_empty() && !is_json_content_type(content_type.as_deref()) {
+            send_json(
+                &mut stream,
+                "415 Unsupported Media Type",
+                r#"{"ok":false,"error":"Expected Content-Type: application/json"}"#,
+                origin_ref,
+            );
+            return;
+        }
     }
 
     match (method, path) {
@@ -208,23 +293,28 @@ fn handle_request(
                 .as_ref()
                 .map(|c| is_commitment_locked(c, Utc::now()))
                 .unwrap_or(false);
-            if locked && cfg.enabled && !parsed.enabled {
-                send_json(
-                    &mut stream,
-                    "403 Forbidden",
-                    &serde_json::json!({
-                        "ok": false,
-                        "error": "Commitment Lock is active. Disabling enforcement requires a valid Ed25519 release token from your trusted contact."
-                    })
-                    .to_string(),
-                    origin_ref,
-                );
-                return;
+            if locked {
+                if let Some(reason) = is_weakening_locked_config(&cfg, &parsed) {
+                    send_json(
+                        &mut stream,
+                        "403 Forbidden",
+                        &serde_json::json!({
+                            "ok": false,
+                            "error": reason
+                        })
+                        .to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
             }
-            // Never let config update silently erase an active commitment lock.
+            // Never let config update silently erase an active commitment lock or analytics history.
             let mut next = parsed;
             if locked {
                 next.commitment = cfg.commitment.clone();
+            }
+            if next.analytics.total_blocked < cfg.analytics.total_blocked {
+                next.analytics = cfg.analytics.clone();
             }
             if let Err(e) = save_atomic(&config_path, &next) {
                 send_json(
@@ -375,6 +465,126 @@ fn handle_request(
                 ),
             }
         }
+        ("POST", "/api/v1/hosts/apply") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct ApplyReq {
+                #[serde(default = "default_true")]
+                dry_run: bool,
+            }
+            fn default_true() -> bool { true }
+            let req: ApplyReq = serde_json::from_str(body).unwrap_or(ApplyReq { dry_run: true });
+            let cfg = state.lock().unwrap();
+            let path = hosts::default_hosts_path();
+            match hosts::apply_hosts(&path, &default_backup_path(), &cfg.blocked_domains, req.dry_run) {
+                Ok(result) => send_json(
+                    &mut stream,
+                    "200 OK",
+                    &serde_json::json!({ "ok": true, "dryRun": req.dry_run, "hostsFilePath": path.display().to_string(), "content": result }).to_string(),
+                    origin_ref,
+                ),
+                Err(e) => send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                ),
+            }
+        }
+        ("POST", "/api/v1/hosts/restore") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct RestoreReq {
+                #[serde(default = "default_true")]
+                dry_run: bool,
+            }
+            fn default_true() -> bool { true }
+            let req: RestoreReq = serde_json::from_str(body).unwrap_or(RestoreReq { dry_run: true });
+            let cfg = state.lock().unwrap();
+            let locked = cfg
+                .commitment
+                .as_ref()
+                .map(|c| is_commitment_locked(c, Utc::now()))
+                .unwrap_or(false);
+            if locked && !req.dry_run {
+                send_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    r#"{"ok":false,"error":"Commitment Lock is active. Restoring the hosts file requires a valid Ed25519 release token."}"#,
+                    origin_ref,
+                );
+                return;
+            }
+            let path = hosts::default_hosts_path();
+            match hosts::restore_hosts(&path, req.dry_run) {
+                Ok(result) => send_json(
+                    &mut stream,
+                    "200 OK",
+                    &serde_json::json!({ "ok": true, "dryRun": req.dry_run, "hostsFilePath": path.display().to_string(), "content": result }).to_string(),
+                    origin_ref,
+                ),
+                Err(e) => send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                ),
+            }
+        }
+        ("GET", "/api/v1/analytics") => {
+            let cfg = state.lock().unwrap();
+            let today = Utc::now().format("%Y-%m-%d").to_string();
+            let blocked_today = cfg.analytics.daily_counts.get(&today).copied().unwrap_or(0);
+            send_json(
+                &mut stream,
+                "200 OK",
+                &serde_json::json!({
+                    "ok": true,
+                    "blockedToday": blocked_today,
+                    "totalBlocked": cfg.analytics.total_blocked,
+                    "blockedByPlatform": cfg.analytics.blocked_by_platform,
+                    "blockedByDomain": cfg.analytics.blocked_by_domain,
+                    "dailyCounts": cfg.analytics.daily_counts,
+                })
+                .to_string(),
+                origin_ref,
+            );
+        }
+        ("POST", "/api/v1/analytics/event") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct EventReq {
+                platform: Option<String>,
+                domain: Option<String>,
+            }
+            let req: EventReq = serde_json::from_str(body).unwrap_or(EventReq {
+                platform: None,
+                domain: None,
+            });
+            let mut cfg = state.lock().unwrap();
+            let today = Utc::now().format("%Y-%m-%d").to_string();
+            cfg.analytics.total_blocked = cfg.analytics.total_blocked.saturating_add(1);
+            *cfg.analytics.daily_counts.entry(today.clone()).or_insert(0) += 1;
+            if let Some(p) = req.platform.as_deref().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64) {
+                *cfg.analytics.blocked_by_platform.entry(p.to_ascii_lowercase()).or_insert(0) += 1;
+            }
+            if let Some(d) = req.domain.as_deref().map(aperto_core::extract_hostname).filter(|s| !s.is_empty() && s.len() <= 128) {
+                *cfg.analytics.blocked_by_domain.entry(d).or_insert(0) += 1;
+            }
+            let _ = save_atomic(&config_path, &cfg);
+            let blocked_today = cfg.analytics.daily_counts.get(&today).copied().unwrap_or(0);
+            send_json(
+                &mut stream,
+                "200 OK",
+                &serde_json::json!({
+                    "ok": true,
+                    "blockedToday": blocked_today,
+                    "totalBlocked": cfg.analytics.total_blocked,
+                })
+                .to_string(),
+                origin_ref,
+            );
+        }
         ("POST", "/api/v1/commitment/activate") => {
             let req: ActivateRequest = match serde_json::from_str(body) {
                 Ok(r) => r,
@@ -389,6 +599,20 @@ fn handle_request(
                 }
             };
             let mut cfg = state.lock().unwrap();
+            let already_locked = cfg
+                .commitment
+                .as_ref()
+                .map(|c| is_commitment_locked(c, Utc::now()))
+                .unwrap_or(false);
+            if already_locked {
+                send_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    r#"{"ok":false,"error":"An active Commitment Lock already exists. Release it with a valid Ed25519 token before activating a new one."}"#,
+                    origin_ref,
+                );
+                return;
+            }
             let cmt = activate_commitment(
                 &req.name,
                 &req.preset,
@@ -583,10 +807,126 @@ fn main() {
                 .unwrap()
             );
         }
+        "sign-release" => {
+            let commitment_id = match args.get(2) {
+                Some(v) => v,
+                None => {
+                    eprintln!("Usage: aperto-daemon sign-release <commitment_id> <private_key_hex> <temporary|permanent|emergency> [approved_by] [ttl_minutes] [duration_minutes]");
+                    std::process::exit(1);
+                }
+            };
+            let priv_hex = match args.get(3) {
+                Some(v) => v,
+                None => {
+                    eprintln!("Missing private_key_hex");
+                    std::process::exit(1);
+                }
+            };
+            let rtype = match args.get(4).map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("permanent") => ReleaseType::Permanent,
+                Some("emergency") => ReleaseType::Emergency,
+                _ => ReleaseType::Temporary,
+            };
+            let approved_by = args.get(5).map(|s| s.as_str()).unwrap_or("trusted-contact");
+            let ttl_minutes = args.get(6).and_then(|s| s.parse::<i64>().ok()).unwrap_or(15);
+            let duration_minutes = args.get(7).and_then(|s| s.parse::<u32>().ok());
+            match issue_signed_release_token(
+                commitment_id,
+                rtype,
+                approved_by,
+                priv_hex,
+                ttl_minutes,
+                duration_minutes,
+                Utc::now(),
+            ) {
+                Ok(tok) => println!("{}", serde_json::to_string_pretty(&tok).unwrap()),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "verify-release" => {
+            let token_json = match args.get(2) {
+                Some(v) => v,
+                None => {
+                    eprintln!("Usage: aperto-daemon verify-release <token_json>");
+                    std::process::exit(1);
+                }
+            };
+            let token: SignedReleaseToken = match serde_json::from_str(token_json) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("Invalid token JSON: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let mut cfg = load_or_default(&cfg_path).unwrap_or_default();
+            if let Some(cmt) = cfg.commitment.as_mut() {
+                match verify_and_apply_release_token(cmt, &token, Utc::now()) {
+                    Ok(msg) => {
+                        let _ = save_atomic(&cfg_path, &cfg);
+                        println!("{}", serde_json::json!({ "ok": true, "message": msg }));
+                    }
+                    Err(err) => {
+                        let _ = save_atomic(&cfg_path, &cfg);
+                        eprintln!("{}", serde_json::json!({ "ok": false, "error": err }));
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                eprintln!("No active commitment found in {}", cfg_path.display());
+                std::process::exit(1);
+            }
+        }
         _ => {
             eprintln!("Unknown command: {cmd}");
-            eprintln!("Usage: aperto-daemon <serve|status|check-url|apply-hosts|restore-hosts|scan-apps|keygen>");
+            eprintln!("Usage: aperto-daemon <serve|status|check-url|apply-hosts|restore-hosts|scan-apps|keygen|sign-release|verify-release>");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_allowlist_permits_local_and_extensions_only() {
+        assert!(is_allowed_origin(None));
+        assert!(is_allowed_origin(Some("http://127.0.0.1:4173")));
+        assert!(is_allowed_origin(Some("http://localhost:5173")));
+        assert!(is_allowed_origin(Some("chrome-extension://abcdef")));
+        assert!(is_allowed_origin(Some("tauri://localhost")));
+        assert!(!is_allowed_origin(Some("https://evil.example.com")));
+        assert!(!is_allowed_origin(Some("http://127.0.0.1.evil.com")));
+    }
+
+    #[test]
+    fn json_content_type_check_blocks_form_csrf() {
+        assert!(is_json_content_type(Some("application/json")));
+        assert!(is_json_content_type(Some("application/json; charset=utf-8")));
+        assert!(!is_json_content_type(Some("text/plain")));
+        assert!(!is_json_content_type(Some("application/x-www-form-urlencoded")));
+    }
+
+    #[test]
+    fn locked_config_rejects_disabling_or_removing_rules() {
+        let current = ApertoConfig::default();
+        let mut disabled = current.clone();
+        disabled.enabled = false;
+        assert!(is_weakening_locked_config(&current, &disabled).is_some());
+
+        let mut dropped_domain = current.clone();
+        dropped_domain.blocked_domains.pop();
+        assert!(is_weakening_locked_config(&current, &dropped_domain).is_some());
+
+        let mut dropped_app = current.clone();
+        dropped_app.app_rules.pop();
+        assert!(is_weakening_locked_config(&current, &dropped_app).is_some());
+
+        let mut strengthened = current.clone();
+        strengthened.blocked_domains.push("reddit.com".into());
+        assert!(is_weakening_locked_config(&current, &strengthened).is_none());
     }
 }
