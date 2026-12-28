@@ -101,7 +101,11 @@
     card.append(eyebrow, title, desc, link);
     overlay.appendChild(card);
     document.documentElement.appendChild(overlay);
-    globalThis.chrome?.runtime?.sendMessage?.({ type: 'APERTO_INCREMENT_BLOCKED' });
+    globalThis.chrome?.runtime?.sendMessage?.({
+      type: 'APERTO_INCREMENT_BLOCKED',
+      platform: 'youtube',
+      domain: location.hostname,
+    });
   }
 
   function evaluateWatchPage(yt) {
@@ -163,6 +167,7 @@
   }
 
   enforce();
+  globalThis.addEventListener?.('yt-navigate-finish', () => setTimeout(enforce, 150));
   globalThis.chrome?.storage?.onChanged?.addListener?.((changes, area) => {
     if (area === 'local' && changes.apertoSettings) enforce();
   });

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0] — 2026-12-28
+### Added
+- **Daemon Auto-Enforcement Loop**: Added opt-in `--auto-enforce-secs <N>` flag (minimum 5s) to `aperto-daemon serve` for continuous background scanning and enforcement of blocked applications.
+- **Per-Platform & Per-Domain Block Analytics**: Extension content scripts (`youtube`, `instagram`, `website`) now emit explicit `platform` and `domain` metadata on block events for accurate local analytics breakdowns.
+- **YouTube SPA Navigation Reliability**: Added `yt-navigate-finish` event listener in `content-youtube.js` to re-evaluate watch pages after client-side metadata transitions.
+- **Schedule-Aware Extension Sync**: `apps/extension/background.js` now fetches `/api/v1/schedule` alongside `/api/v1/policy` to keep focus mode and daily allowance state synced offline-first.
+- **Desktop Hosts Enforcement Controls**: Added **Apply Hosts** and **Restore Hosts** buttons to the desktop Websites & Apps view, honestly surfacing admin-privilege and Commitment Lock `403` errors.
+- **Android & iOS URL Policy Parity**: Added `evaluateUrl` in `FocusPolicyEngine.kt` (with unit tests) and `evaluateURL` in `FocusPolicy.swift` for consistent YouTube Shorts, Instagram Reels, and Explore policy evaluation.
+
 ## [0.3.0] — 2026-12-28
 ### Added
 - **Automated GitHub Releases with SHA-256 checksums**: `.github/workflows/release.yml` now generates `SHA256SUMS.txt` and automatically publishes/updates the GitHub Release on every `v*` tag push.

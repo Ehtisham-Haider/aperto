@@ -42,7 +42,11 @@
     card.append(eyebrow, title, desc, link);
     div.appendChild(card);
     document.documentElement.appendChild(div);
-    globalThis.chrome?.runtime?.sendMessage?.({ type: 'APERTO_INCREMENT_BLOCKED' });
+    globalThis.chrome?.runtime?.sendMessage?.({
+      type: 'APERTO_INCREMENT_BLOCKED',
+      platform: 'instagram',
+      domain: location.hostname,
+    });
   }
 
   async function enforce() {
