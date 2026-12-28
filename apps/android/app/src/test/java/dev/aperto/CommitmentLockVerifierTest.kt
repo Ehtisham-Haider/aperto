@@ -160,6 +160,6 @@ class CommitmentLockVerifierTest {
             Instant.parse("2026-12-29T00:10:00.000Z")
         )
         assertFalse(mismatch.ok)
-        assertTrue(mismatch.reason.contains("mismatch", ignoreCase = true))
+        assertTrue(mismatch.reason.contains("does not match", ignoreCase = true))
     }
 }
