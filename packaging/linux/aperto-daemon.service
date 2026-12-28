@@ -1,0 +1,16 @@
+[Unit]
+Description=Aperto Local Focus & Distraction Enforcement Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/aperto-daemon serve --port 47321
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/hosts /var/lib/aperto
+
+[Install]
+WantedBy=multi-user.target

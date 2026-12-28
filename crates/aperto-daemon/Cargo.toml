@@ -1,0 +1,16 @@
+[package]
+name = "aperto-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native OS enforcement daemon and local loopback IPC server for Aperto (Windows ARM64/x64, Linux, macOS)."
+
+[[bin]]
+name = "aperto-daemon"
+path = "src/main.rs"
+
+[dependencies]
+aperto-core = { path = "../aperto-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

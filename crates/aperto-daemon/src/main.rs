@@ -1,0 +1,517 @@
+mod hosts;
+mod process;
+
+use std::env;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use aperto_core::{
+    activate_commitment, classify_candidate, evaluate_schedule, generate_trusted_keypair,
+    is_commitment_locked, load_or_default, save_atomic, verify_and_apply_release_token,
+    ApertoConfig, ContentCandidate, SignedReleaseToken,
+};
+use chrono::Utc;
+use serde::Deserialize;
+
+fn default_config_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = env::var("APPDATA") {
+            return PathBuf::from(appdata).join("Aperto").join("config.json");
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        return PathBuf::from(home).join(".config").join("aperto").join("config.json");
+    }
+    PathBuf::from("aperto-config.json")
+}
+
+fn default_backup_path() -> PathBuf {
+    default_config_path().with_file_name("hosts.backup")
+}
+
+fn allowed_origin(origin: Option<&str>) -> String {
+    if let Some(o) = origin {
+        if o.starts_with("http://127.0.0.1")
+            || o.starts_with("http://localhost")
+            || o.starts_with("chrome-extension://")
+            || o.starts_with("moz-extension://")
+            || o.starts_with("tauri://")
+        {
+            return o.to_string();
+        }
+    }
+    "http://127.0.0.1".to_string()
+}
+
+fn send_json(stream: &mut TcpStream, status: &str, body: &str, origin: Option<&str>) {
+    let allow = allowed_origin(origin);
+    let resp = format!(
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: application/json; charset=utf-8\r\n\
+         Access-Control-Allow-Origin: {allow}\r\n\
+         Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivateRequest {
+    name: String,
+    preset: String,
+    trusted_contact_email: Option<String>,
+    trusted_public_key_hex: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConsumeRequest {
+    minutes: u32,
+}
+
+fn handle_request(
+    mut stream: TcpStream,
+    state: Arc<Mutex<ApertoConfig>>,
+    config_path: PathBuf,
+) {
+    let mut buf = vec![0u8; 65536];
+    let n = match stream.read(&mut buf) {
+        Ok(0) | Err(_) => return,
+        Ok(n) => n,
+    };
+    let raw = String::from_utf8_lossy(&buf[..n]);
+    let mut parts = raw.splitn(2, "\r\n\r\n");
+    let header_block = parts.next().unwrap_or("");
+    let body = parts.next().unwrap_or("").trim();
+
+    let mut header_lines = header_block.lines();
+    let req_line = header_lines.next().unwrap_or("");
+    let mut req_tokens = req_line.split_whitespace();
+    let method = req_tokens.next().unwrap_or("");
+    let path = req_tokens.next().unwrap_or("/").split('?').next().unwrap_or("/");
+
+    let origin = header_lines.find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("origin:") {
+            Some(line[7..].trim().to_string())
+        } else {
+            None
+        }
+    });
+    let origin_ref = origin.as_deref();
+
+    if method == "OPTIONS" {
+        send_json(&mut stream, "204 No Content", "", origin_ref);
+        return;
+    }
+
+    match (method, path) {
+        ("GET", "/api/v1/health") => {
+            let cfg = state.lock().unwrap();
+            let locked = cfg
+                .commitment
+                .as_ref()
+                .map(|c| is_commitment_locked(c, Utc::now()))
+                .unwrap_or(false);
+            let resp = serde_json::json!({
+                "ok": true,
+                "service": "aperto-daemon",
+                "version": env!("CARGO_PKG_VERSION"),
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "enforcementEnabled": cfg.enabled,
+                "commitmentLocked": locked,
+                "hostsFilePath": hosts::default_hosts_path().display().to_string(),
+                "configPath": config_path.display().to_string(),
+            })
+            .to_string();
+            send_json(&mut stream, "200 OK", &resp, origin_ref);
+        }
+        ("GET", "/api/v1/config") => {
+            let cfg = state.lock().unwrap();
+            let resp = serde_json::to_string(&*cfg).unwrap_or_else(|_| "{}".into());
+            send_json(&mut stream, "200 OK", &resp, origin_ref);
+        }
+        ("PUT", "/api/v1/config") => {
+            let parsed: ApertoConfig = match serde_json::from_str(body) {
+                Ok(c) => c,
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({ "ok": false, "error": format!("Invalid config JSON: {e}") }).to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
+            };
+            let mut cfg = state.lock().unwrap();
+            let locked = cfg
+                .commitment
+                .as_ref()
+                .map(|c| is_commitment_locked(c, Utc::now()))
+                .unwrap_or(false);
+            if locked && cfg.enabled && !parsed.enabled {
+                send_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    &serde_json::json!({
+                        "ok": false,
+                        "error": "Commitment Lock is active. Disabling enforcement requires a valid Ed25519 release token from your trusted contact."
+                    })
+                    .to_string(),
+                    origin_ref,
+                );
+                return;
+            }
+            // Never let config update silently erase an active commitment lock.
+            let mut next = parsed;
+            if locked {
+                next.commitment = cfg.commitment.clone();
+            }
+            if let Err(e) = save_atomic(&config_path, &next) {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                );
+                return;
+            }
+            *cfg = next;
+            send_json(&mut stream, "200 OK", r#"{"ok":true}"#, origin_ref);
+        }
+        ("GET", "/api/v1/policy") => {
+            let cfg = state.lock().unwrap();
+            let resp = serde_json::json!({
+                "enabled": cfg.enabled,
+                "youtube": cfg.youtube,
+                "instagram": cfg.instagram,
+                "blockedDomains": cfg.blocked_domains,
+                "commitmentLocked": cfg.commitment.as_ref().map(|c| is_commitment_locked(c, Utc::now())).unwrap_or(false),
+                "source": "aperto-daemon",
+            })
+            .to_string();
+            send_json(&mut stream, "200 OK", &resp, origin_ref);
+        }
+        ("POST", "/api/v1/classify") => {
+            let candidate: ContentCandidate = match serde_json::from_str(body) {
+                Ok(c) => c,
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({ "error": format!("Invalid candidate: {e}") }).to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
+            };
+            let cfg = state.lock().unwrap();
+            let result = classify_candidate(&candidate, &cfg);
+            send_json(&mut stream, "200 OK", &serde_json::to_string(&result).unwrap(), origin_ref);
+        }
+        ("GET", "/api/v1/schedule") => {
+            let mut cfg = state.lock().unwrap();
+            let (mode, restrictions_active, remaining) =
+                evaluate_schedule(&cfg.schedule_windows.clone(), &mut cfg.allowance, Utc::now());
+            let resp = serde_json::json!({
+                "activeMode": mode,
+                "restrictionsActive": restrictions_active,
+                "allowanceRemainingMinutes": remaining,
+                "dailyLimitMinutes": cfg.allowance.daily_limit_minutes,
+                "usedMinutes": cfg.allowance.used_minutes,
+            })
+            .to_string();
+            send_json(&mut stream, "200 OK", &resp, origin_ref);
+        }
+        ("POST", "/api/v1/allowance/consume") => {
+            let req: ConsumeRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(_) => {
+                    send_json(&mut stream, "400 Bad Request", r#"{"error":"Invalid JSON"}"#, origin_ref);
+                    return;
+                }
+            };
+            let mut cfg = state.lock().unwrap();
+            cfg.allowance.used_minutes = cfg.allowance.used_minutes.saturating_add(req.minutes);
+            let _ = save_atomic(&config_path, &cfg);
+            let remaining = cfg
+                .allowance
+                .daily_limit_minutes
+                .saturating_sub(cfg.allowance.used_minutes);
+            send_json(
+                &mut stream,
+                "200 OK",
+                &serde_json::json!({
+                    "ok": true,
+                    "usedMinutes": cfg.allowance.used_minutes,
+                    "remainingMinutes": remaining,
+                })
+                .to_string(),
+                origin_ref,
+            );
+        }
+        ("GET", "/api/v1/apps/scan") => {
+            let cfg = state.lock().unwrap();
+            match process::list_running_processes() {
+                Ok(running) => {
+                    let blocked = process::find_blocked_processes(&running, &cfg.app_rules);
+                    send_json(
+                        &mut stream,
+                        "200 OK",
+                        &serde_json::json!({ "ok": true, "runningCount": running.len(), "blockedMatches": blocked }).to_string(),
+                        origin_ref,
+                    );
+                }
+                Err(e) => send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                ),
+            }
+        }
+        ("POST", "/api/v1/hosts/preview") => {
+            let cfg = state.lock().unwrap();
+            let path = hosts::default_hosts_path();
+            match hosts::apply_hosts(&path, &default_backup_path(), &cfg.blocked_domains, true) {
+                Ok(preview) => send_json(
+                    &mut stream,
+                    "200 OK",
+                    &serde_json::json!({ "ok": true, "hostsFilePath": path.display().to_string(), "preview": preview }).to_string(),
+                    origin_ref,
+                ),
+                Err(e) => send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                ),
+            }
+        }
+        ("POST", "/api/v1/commitment/activate") => {
+            let req: ActivateRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
+            };
+            let mut cfg = state.lock().unwrap();
+            let cmt = activate_commitment(
+                &req.name,
+                &req.preset,
+                req.trusted_contact_email,
+                req.trusted_public_key_hex,
+                Utc::now(),
+            );
+            cfg.commitment = Some(cmt.clone());
+            let _ = save_atomic(&config_path, &cfg);
+            send_json(
+                &mut stream,
+                "200 OK",
+                &serde_json::json!({ "ok": true, "commitment": cmt }).to_string(),
+                origin_ref,
+            );
+        }
+        ("POST", "/api/v1/commitment/release") => {
+            let token: SignedReleaseToken = match serde_json::from_str(body) {
+                Ok(t) => t,
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({ "ok": false, "error": format!("Invalid token JSON: {e}") }).to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
+            };
+            let mut cfg = state.lock().unwrap();
+            if let Some(cmt) = cfg.commitment.as_mut() {
+                match verify_and_apply_release_token(cmt, &token, Utc::now()) {
+                    Ok(msg) => {
+                        let _ = save_atomic(&config_path, &cfg);
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            &serde_json::json!({ "ok": true, "message": msg }).to_string(),
+                            origin_ref,
+                        );
+                    }
+                    Err(err) => {
+                        let _ = save_atomic(&config_path, &cfg);
+                        send_json(
+                            &mut stream,
+                            "403 Forbidden",
+                            &serde_json::json!({ "ok": false, "error": err }).to_string(),
+                            origin_ref,
+                        );
+                    }
+                }
+            } else {
+                send_json(
+                    &mut stream,
+                    "404 Not Found",
+                    r#"{"ok":false,"error":"No active commitment found"}"#,
+                    origin_ref,
+                );
+            }
+        }
+        _ => {
+            send_json(&mut stream, "404 Not Found", r#"{"error":"Endpoint not found"}"#, origin_ref);
+        }
+    }
+}
+
+fn serve(port: u16, config_path: PathBuf) -> Result<(), String> {
+    let cfg = load_or_default(&config_path)?;
+    let _ = save_atomic(&config_path, &cfg);
+    let state = Arc::new(Mutex::new(cfg));
+    let addr = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(&addr).map_err(|e| format!("Failed to bind {addr}: {e}"))?;
+    println!(
+        "aperto-daemon listening on http://{addr} ({}/{}) config={}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        config_path.display()
+    );
+    for stream in listener.incoming().flatten() {
+        let st = Arc::clone(&state);
+        let cp = config_path.clone();
+        thread::spawn(move || handle_request(stream, st, cp));
+    }
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+    let cfg_path = default_config_path();
+
+    match cmd {
+        "serve" => {
+            let port = args
+                .windows(2)
+                .find(|w| w[0] == "--port")
+                .and_then(|w| w[1].parse::<u16>().ok())
+                .unwrap_or(47321);
+            if let Err(e) = serve(port, cfg_path) {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
+        "status" => {
+            let cfg = load_or_default(&cfg_path).unwrap_or_default();
+            let locked = cfg
+                .commitment
+                .as_ref()
+                .map(|c| is_commitment_locked(c, Utc::now()))
+                .unwrap_or(false);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "service": "aperto-daemon",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                    "configPath": cfg_path.display().to_string(),
+                    "enabled": cfg.enabled,
+                    "blockedDomains": cfg.blocked_domains.len(),
+                    "goals": cfg.goals.len(),
+                    "commitmentLocked": locked,
+                }))
+                .unwrap()
+            );
+        }
+        "check-url" => {
+            let url = match args.get(2) {
+                Some(u) => u,
+                None => {
+                    eprintln!("Usage: aperto-daemon check-url <url>");
+                    std::process::exit(1);
+                }
+            };
+            let cfg = load_or_default(&cfg_path).unwrap_or_default();
+            let candidate = ContentCandidate {
+                url: url.clone(),
+                title: None,
+                channel: None,
+                description: None,
+                is_short: None,
+                is_reels: None,
+                is_explore: None,
+                is_home_feed: None,
+            };
+            println!("{}", serde_json::to_string_pretty(&classify_candidate(&candidate, &cfg)).unwrap());
+        }
+        "apply-hosts" => {
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            let cfg = load_or_default(&cfg_path).unwrap_or_default();
+            match hosts::apply_hosts(&hosts::default_hosts_path(), &default_backup_path(), &cfg.blocked_domains, dry_run) {
+                Ok(out) => println!("{out}"),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "restore-hosts" => {
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            match hosts::restore_hosts(&hosts::default_hosts_path(), dry_run) {
+                Ok(out) => println!("{out}"),
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "scan-apps" => {
+            let cfg = load_or_default(&cfg_path).unwrap_or_default();
+            match process::list_running_processes() {
+                Ok(running) => {
+                    let hits = process::find_blocked_processes(&running, &cfg.app_rules);
+                    println!("{}", serde_json::to_string_pretty(&hits).unwrap());
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "keygen" => {
+            let kp = generate_trusted_keypair();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "algorithm": "Ed25519",
+                    "publicKeyHex": kp.public_key_hex,
+                    "privateKeyHex": kp.private_key_hex,
+                    "warning": "Store privateKeyHex ONLY with your trusted contact off this device."
+                }))
+                .unwrap()
+            );
+        }
+        _ => {
+            eprintln!("Unknown command: {cmd}");
+            eprintln!("Usage: aperto-daemon <serve|status|check-url|apply-hosts|restore-hosts|scan-apps|keygen>");
+            std::process::exit(1);
+        }
+    }
+}

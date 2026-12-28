@@ -6,5 +6,9 @@ license.workspace = true
 description = "Native Rust core engine for Aperto — digital distraction control and goal achievement."
 
 [dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
+rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

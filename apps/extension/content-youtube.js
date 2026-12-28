@@ -2,14 +2,28 @@
   const STYLE_ID = 'aperto-youtube-rules';
   const BANNER_ID = 'aperto-focus-overlay';
 
+  const FALLBACK_SETTINGS = {
+    enabled: true,
+    youtube: {
+      blockShorts: true,
+      hideHomeFeed: true,
+      hideRecommendations: true,
+      disableAutoplay: true,
+      allowedChannels: [],
+      blockedChannels: [],
+      allowedKeywords: [],
+      blockedKeywords: [],
+    },
+  };
+
   function getSettings() {
     return new Promise((resolve) => {
       if (!globalThis.chrome?.storage?.local) {
-        resolve({ enabled: true, youtube: { blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true } });
+        resolve(FALLBACK_SETTINGS);
         return;
       }
       chrome.storage.local.get('apertoSettings', (data) => {
-        resolve(data?.apertoSettings ?? { enabled: true, youtube: { blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true } });
+        resolve(data?.apertoSettings ?? FALLBACK_SETTINGS);
       });
     });
   }
@@ -58,21 +72,65 @@
     style.textContent = rules.join('\n');
   }
 
-  function showShortsBlock(message) {
+  function showOverlay(heading, message) {
     if (document.getElementById(BANNER_ID)) return;
     const overlay = document.createElement('div');
     overlay.id = BANNER_ID;
     overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0F172A;color:#F8FAFC;display:flex;align-items:center;justify-content:center;font-family:Inter,-apple-system,sans-serif;padding:24px;';
-    overlay.innerHTML = `
-      <div style="max-width:440px;text-align:center;background:#1E293B;border:1px solid #334155;border-radius:18px;padding:36px 32px;">
-        <div style="color:#14B8A6;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:12px;">Aperto Selective Filter</div>
-        <h1 style="font-size:24px;font-weight:700;margin:0 0 10px;">Shorts blocked</h1>
-        <p style="color:#CBD5E1;font-size:14px;line-height:1.55;margin:0 0 24px;">${message}</p>
-        <a href="https://www.youtube.com/feed/subscriptions" style="display:inline-block;background:#0D9488;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;padding:10px 20px;border-radius:10px;">Go to Subscriptions</a>
-      </div>
-    `;
+
+    const card = document.createElement('div');
+    card.style.cssText = 'max-width:440px;text-align:center;background:#1E293B;border:1px solid #334155;border-radius:18px;padding:36px 32px;';
+
+    const eyebrow = document.createElement('div');
+    eyebrow.style.cssText = 'color:#14B8A6;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:12px;';
+    eyebrow.textContent = 'Aperto Selective Filter';
+
+    const title = document.createElement('h1');
+    title.style.cssText = 'font-size:24px;font-weight:700;margin:0 0 10px;';
+    title.textContent = heading;
+
+    const desc = document.createElement('p');
+    desc.style.cssText = 'color:#CBD5E1;font-size:14px;line-height:1.55;margin:0 0 24px;';
+    desc.textContent = message;
+
+    const link = document.createElement('a');
+    link.href = 'https://www.youtube.com/feed/subscriptions';
+    link.style.cssText = 'display:inline-block;background:#0D9488;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;padding:10px 20px;border-radius:10px;';
+    link.textContent = 'Go to Subscriptions';
+
+    card.append(eyebrow, title, desc, link);
+    overlay.appendChild(card);
     document.documentElement.appendChild(overlay);
     globalThis.chrome?.runtime?.sendMessage?.({ type: 'APERTO_INCREMENT_BLOCKED' });
+  }
+
+  function evaluateWatchPage(yt) {
+    if (!location.pathname.startsWith('/watch')) return null;
+    const titleEl = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, #title h1');
+    const channelEl = document.querySelector('#channel-name a, ytd-channel-name a');
+    const titleText = (titleEl?.textContent || '').trim().toLowerCase();
+    const channelText = (channelEl?.textContent || '').trim().toLowerCase();
+
+    if (channelText && Array.isArray(yt.blockedChannels)) {
+      const blocked = yt.blockedChannels.find((c) => String(c).trim().toLowerCase() === channelText);
+      if (blocked) {
+        return { heading: 'Channel blocked', message: `Videos from "${blocked}" are blocked by your active Aperto policy.` };
+      }
+    }
+    if (channelText && Array.isArray(yt.allowedChannels)) {
+      const allowed = yt.allowedChannels.some((c) => String(c).trim().toLowerCase() === channelText);
+      if (allowed) return null;
+    }
+    if (titleText && Array.isArray(yt.blockedKeywords)) {
+      const kw = yt.blockedKeywords.find((k) => {
+        const clean = String(k).trim().toLowerCase();
+        return clean.length > 0 && titleText.includes(clean);
+      });
+      if (kw) {
+        return { heading: 'Video filtered', message: `This video matched blocked keyword "${kw}". Educational content remains accessible.` };
+      }
+    }
+    return null;
   }
 
   async function enforce() {
@@ -86,10 +144,17 @@
     applyCss(yt);
 
     if (yt.blockShorts && location.pathname.startsWith('/shorts/')) {
-      showShortsBlock('YouTube Shorts are blocked while full educational videos remain accessible.');
-    } else {
-      document.getElementById(BANNER_ID)?.remove();
+      showOverlay('Shorts blocked', 'YouTube Shorts are blocked while full educational videos remain accessible.');
+      return;
     }
+
+    const watchBlock = evaluateWatchPage(yt);
+    if (watchBlock) {
+      showOverlay(watchBlock.heading, watchBlock.message);
+      return;
+    }
+
+    document.getElementById(BANNER_ID)?.remove();
 
     if (yt.disableAutoplay) {
       const toggle = document.querySelector('.ytp-autonav-toggle-button[aria-checked="true"]');
@@ -98,6 +163,9 @@
   }
 
   enforce();
+  globalThis.chrome?.storage?.onChanged?.addListener?.((changes, area) => {
+    if (area === 'local' && changes.apertoSettings) enforce();
+  });
   let lastHref = location.href;
   const observer = new MutationObserver(() => {
     if (location.href !== lastHref) {

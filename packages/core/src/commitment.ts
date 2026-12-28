@@ -1,4 +1,11 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+  verify,
+} from 'node:crypto';
 import type {
   AuditLogEntry,
   Commitment,
@@ -7,6 +14,34 @@ import type {
   ReleaseType,
   SignedReleaseToken,
 } from './types.js';
+
+export interface TrustedContactKeyPair {
+  publicKeyPem: string;
+  privateKeyPem: string;
+  /** Raw 32-byte Ed25519 public key encoded as lowercase hex (for cross-platform parity with Rust). */
+  publicKeyHex: string;
+}
+
+/**
+ * Generates an Ed25519 asymmetric keypair for a trusted contact.
+ * Security model:
+ * - The trusted contact keeps `privateKeyPem` off the locked device.
+ * - The locked device stores ONLY `publicKeyPem` / `publicKeyHex`.
+ * - Consequently, the locked device cannot forge release tokens.
+ */
+export function generateTrustedContactKeyPair(): TrustedContactKeyPair {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+  // Ed25519 SPKI DER header is 12 bytes, followed by the raw 32-byte public key.
+  const rawPub = spkiDer.subarray(spkiDer.length - 32);
+  return {
+    publicKeyPem,
+    privateKeyPem,
+    publicKeyHex: Buffer.from(rawPub).toString('hex'),
+  };
+}
 
 function appendAudit(
   commitment: Commitment,
@@ -88,11 +123,15 @@ export function canonicalizePayload(payload: ReleaseTokenPayload): string {
   });
 }
 
+/**
+ * Signs a single-use Commitment Lock release token using the trusted contact's Ed25519 private key.
+ * Should only be invoked on the trusted contact's device / verification service, never with a key stored on the locked device.
+ */
 export function issueSignedReleaseToken(params: {
   commitmentId: string;
   releaseType: ReleaseType;
   approvedBy: string;
-  signingSecret: string;
+  trustedPrivateKeyPem: string;
   ttlMinutes?: number;
   durationMinutes?: number;
   now?: Date;
@@ -109,9 +148,8 @@ export function issueSignedReleaseToken(params: {
     approvedBy: params.approvedBy,
   };
 
-  const signatureHex = createHmac('sha256', params.signingSecret)
-    .update(canonicalizePayload(payload))
-    .digest('hex');
+  const privateKey = createPrivateKey(params.trustedPrivateKeyPem);
+  const signatureHex = sign(null, Buffer.from(canonicalizePayload(payload), 'utf8'), privateKey).toString('hex');
 
   return { payload, signatureHex };
 }
@@ -125,10 +163,14 @@ export function isCommitmentLocked(commitment: Commitment, now: Date = new Date(
   return true;
 }
 
+/**
+ * Verifies a release token using the trusted contact's Ed25519 public key.
+ * Enforces: commitment ID binding, cryptographic signature validity, expiry, and single-use nonce replay protection.
+ */
 export function verifyAndApplyReleaseToken(
   commitment: Commitment,
   token: SignedReleaseToken,
-  signingSecret: string,
+  trustedPublicKeyPem: string,
   now: Date = new Date()
 ): { ok: boolean; reason: string; commitment: Commitment } {
   const nowIso = now.toISOString();
@@ -144,25 +186,28 @@ export function verifyAndApplyReleaseToken(
     };
   }
 
-  // Constant-time HMAC verification
-  const expectedHex = createHmac('sha256', signingSecret)
-    .update(canonicalizePayload(token.payload))
-    .digest('hex');
-  const expectedBuf = Buffer.from(expectedHex, 'hex');
-  const providedBuf = Buffer.from(token.signatureHex, 'hex');
+  let signatureValid = false;
+  try {
+    const publicKey = createPublicKey(trustedPublicKeyPem);
+    const sigBuf = Buffer.from(token.signatureHex, 'hex');
+    if (sigBuf.length === 64) {
+      signatureValid = verify(null, Buffer.from(canonicalizePayload(token.payload), 'utf8'), publicKey, sigBuf);
+    }
+  } catch {
+    signatureValid = false;
+  }
 
-  if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
+  if (!signatureValid) {
     return {
       ok: false,
-      reason: 'Invalid cryptographic signature on release token',
+      reason: 'Invalid Ed25519 cryptographic signature on release token',
       commitment: {
         ...commitment,
-        auditLog: appendAudit(commitment, 'invalid_signature_rejected', token.payload.approvedBy, 'HMAC signature verification failed', nowIso),
+        auditLog: appendAudit(commitment, 'invalid_signature_rejected', token.payload.approvedBy, 'Ed25519 signature verification failed', nowIso),
       },
     };
   }
 
-  // Expiration check
   if (now.getTime() > new Date(token.payload.expiresAt).getTime()) {
     return {
       ok: false,
@@ -174,7 +219,6 @@ export function verifyAndApplyReleaseToken(
     };
   }
 
-  // Single-use replay protection
   if (commitment.usedNonces.includes(token.payload.nonce)) {
     return {
       ok: false,
@@ -198,7 +242,7 @@ export function verifyAndApplyReleaseToken(
         ...commitment,
         usedNonces,
         temporaryReleaseUntil: until,
-        auditLog: appendAudit(commitment, 'release_applied', token.payload.approvedBy, `Temporary release (${durationMin}m) approved`, nowIso),
+        auditLog: appendAudit(commitment, 'release_applied', token.payload.approvedBy, `Temporary release (${durationMin}m) approved via Ed25519`, nowIso),
       },
     };
   }
@@ -211,7 +255,7 @@ export function verifyAndApplyReleaseToken(
       active: false,
       usedNonces,
       temporaryReleaseUntil: undefined,
-      auditLog: appendAudit(commitment, 'release_applied', token.payload.approvedBy, `${token.payload.releaseType} release approved`, nowIso),
+      auditLog: appendAudit(commitment, 'release_applied', token.payload.approvedBy, `${token.payload.releaseType} release approved via Ed25519`, nowIso),
     },
   };
 }

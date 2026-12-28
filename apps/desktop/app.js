@@ -1,4 +1,55 @@
 const STORAGE_KEY = 'aperto_desktop_state_v1';
+const DAEMON_BASE = 'http://127.0.0.1:47321/api/v1';
+
+let daemonStatus = { connected: false, os: null, arch: null, version: null, hostsFilePath: null, lastScan: null, hostsPreview: null };
+
+async function daemonFetch(path, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const res = await fetch(`${DAEMON_BASE}${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
+    });
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    clearTimeout(timer);
+    return { ok: false, status: 0, error: String(err) };
+  }
+}
+
+async function probeDaemon() {
+  const health = await daemonFetch('/health');
+  if (health.ok && health.data?.ok) {
+    daemonStatus = {
+      ...daemonStatus,
+      connected: true,
+      os: health.data.os,
+      arch: health.data.arch,
+      version: health.data.version,
+      hostsFilePath: health.data.hostsFilePath,
+    };
+    const cfg = await daemonFetch('/config');
+    if (cfg.ok && cfg.data) {
+      if (Array.isArray(cfg.data.blockedDomains)) {
+        state.blockedWebsites = cfg.data.blockedDomains;
+      }
+      if (cfg.data.youtube) state.youtube = { ...state.youtube, ...cfg.data.youtube };
+      if (cfg.data.instagram) state.instagram = { ...state.instagram, ...cfg.data.instagram };
+      if (cfg.data.allowance) {
+        state.allowance.usedMinutes = cfg.data.allowance.usedMinutes ?? state.allowance.usedMinutes;
+        state.allowance.limitMinutes = cfg.data.allowance.dailyLimitMinutes ?? state.allowance.limitMinutes;
+      }
+      save();
+    }
+  } else {
+    daemonStatus.connected = false;
+  }
+  render();
+}
 
 const DEFAULT_STATE = {
   view: 'dashboard',
@@ -89,9 +140,14 @@ function renderDashboard() {
         <h1>Focus Dashboard</h1>
         <p>Open to what matters. Closed to the noise.</p>
       </div>
-      <span class="pill ${state.commitment.active ? 'pill-amber' : 'pill-teal'}">
-        ${state.commitment.active ? '🔒 Commitment Lock • Active' : 'Open Policy Mode'}
-      </span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-danger'}">
+          ${daemonStatus.connected ? `● Live Daemon (${daemonStatus.os}/${daemonStatus.arch})` : '○ Standalone Preview (Daemon Offline)'}
+        </span>
+        <span class="pill ${state.commitment.active ? 'pill-amber' : 'pill-teal'}">
+          ${state.commitment.active ? '🔒 Commitment Lock • Active' : 'Open Policy Mode'}
+        </span>
+      </div>
     </div>
     <div class="grid-3">
       <div class="card">
@@ -227,7 +283,13 @@ function renderWebsites() {
       </div>
       <div class="card">
         <h2>Restricted Applications &amp; Games</h2>
-        ${state.blockedApps.map((a) => `<div class="row"><span>${a}</span><span class="pill pill-danger">Restricted (Phase 3 Daemon)</span></div>`).join('')}
+        ${state.blockedApps.map((a) => `<div class="row"><span>${a}</span><span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-amber'}">${daemonStatus.connected ? 'Daemon Monitored' : 'Daemon Offline'}</span></div>`).join('')}
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+          <button class="btn btn-teal" id="scanAppsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Scan Running Processes</button>
+          <button class="btn" id="previewHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Preview Hosts Blocklist</button>
+        </div>
+        ${daemonStatus.lastScan ? `<div style="margin-top:10px;font-size:12px;color:#475569;">${daemonStatus.lastScan}</div>` : ''}
+        ${daemonStatus.hostsPreview ? `<pre style="margin-top:10px;padding:10px;background:#0F172A;color:#E2E8F0;border-radius:8px;font-size:11px;overflow:auto;max-height:180px;">${daemonStatus.hostsPreview.replace(/</g, '&lt;')}</pre>` : ''}
       </div>
     </div>
   `;
@@ -271,7 +333,15 @@ function renderCommitment() {
         <div class="row"><span>Ends</span><strong>${state.commitment.endsAt}</strong></div>
         <div class="row"><span>Trusted Contact</span><strong>${state.commitment.trustedContact}</strong></div>
         <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;">
-          <button class="btn btn-teal" id="requestReleaseBtn">${state.commitment.active ? 'Request Trusted Release Token' : 'Reactivate Commitment'}</button>
+          <button class="btn btn-teal" id="requestReleaseBtn">${state.commitment.active ? 'Log Release Request' : 'Reactivate Commitment'}</button>
+        </div>
+        <div style="margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px;">
+          <label style="display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:6px;">Apply Ed25519 Signed Release Token (JSON)</label>
+          <textarea id="releaseTokenInput" rows="4" placeholder='{"payload":{...},"signatureHex":"..."}' style="width:100%;font-family:var(--mono);font-size:11px;padding:8px;border:1px solid #CBD5E1;border-radius:8px;box-sizing:border-box;"></textarea>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+            <button class="btn btn-primary" id="submitReleaseTokenBtn" ${daemonStatus.connected ? '' : 'disabled'}>Verify &amp; Apply via Daemon</button>
+            <span id="releaseTokenStatus" style="font-size:12px;color:#475569;">${daemonStatus.connected ? '' : 'Start aperto-daemon to verify cryptographic release tokens.'}</span>
+          </div>
         </div>
       </div>
       <div class="card">
@@ -372,10 +442,60 @@ function bindEvents() {
     state.allowance.usedMinutes = Math.min(state.allowance.limitMinutes, state.allowance.usedMinutes + 15);
     save(); render();
   });
+  document.getElementById('scanAppsBtn')?.addEventListener('click', async () => {
+    const res = await daemonFetch('/apps/scan');
+    if (res.ok) {
+      const hits = res.data.blockedMatches ?? [];
+      daemonStatus.lastScan = `Scanned ${res.data.runningCount} running processes • ${hits.length} blocked match(es)${hits.length ? ': ' + hits.map((h) => h.processName).join(', ') : ''}.`;
+    } else {
+      daemonStatus.lastScan = 'Unable to reach aperto-daemon for process scan.';
+    }
+    render();
+  });
+  document.getElementById('previewHostsBtn')?.addEventListener('click', async () => {
+    const res = await daemonFetch('/hosts/preview', { method: 'POST' });
+    if (res.ok) {
+      daemonStatus.hostsPreview = res.data.preview ?? '';
+    } else {
+      daemonStatus.hostsPreview = res.data?.error ?? 'Unable to preview hosts file.';
+    }
+    render();
+  });
+  document.getElementById('submitReleaseTokenBtn')?.addEventListener('click', async () => {
+    const input = document.getElementById('releaseTokenInput');
+    const status = document.getElementById('releaseTokenStatus');
+    if (!input || !status) return;
+    let token;
+    try {
+      token = JSON.parse(input.value);
+    } catch {
+      status.textContent = 'Invalid JSON format.';
+      status.style.color = '#DC2626';
+      return;
+    }
+    const res = await daemonFetch('/commitment/release', {
+      method: 'POST',
+      body: JSON.stringify(token),
+    });
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    if (res.ok && res.data?.ok) {
+      state.commitment.active = false;
+      state.commitment.auditLog.unshift(`${stamp} — Ed25519 release token verified: ${res.data.message}`);
+      status.textContent = res.data.message;
+      status.style.color = '#0D9488';
+      save(); render();
+    } else {
+      const err = res.data?.error ?? 'Token rejected by aperto-daemon.';
+      state.commitment.auditLog.unshift(`${stamp} — Release token rejected: ${err}`);
+      status.textContent = err;
+      status.style.color = '#DC2626';
+      save();
+    }
+  });
   document.getElementById('requestReleaseBtn')?.addEventListener('click', () => {
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     if (state.commitment.active) {
-      state.commitment.auditLog.unshift(`${stamp} — Release request sent to ${state.commitment.trustedContact} (awaiting signed single-use token)`);
+      state.commitment.auditLog.unshift(`${stamp} — Release request logged for ${state.commitment.trustedContact} (requires Ed25519 signed token via daemon)`);
     } else {
       state.commitment.active = true;
       state.commitment.auditLog.unshift(`${stamp} — Commitment reactivated`);
@@ -389,3 +509,4 @@ document.querySelectorAll('#sidebarNav .nav-btn').forEach((btn) => {
 });
 
 render();
+probeDaemon();
