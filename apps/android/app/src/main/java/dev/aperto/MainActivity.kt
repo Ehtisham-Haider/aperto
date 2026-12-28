@@ -1,0 +1,377 @@
+package dev.aperto
+
+import android.app.Activity
+import android.content.Intent
+import android.net.VpnService
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import java.util.UUID
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val store = PolicyStore(this)
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = androidx.compose.ui.graphics.Color(0xFF14B8A6),
+                    secondary = androidx.compose.ui.graphics.Color(0xFF0D9488)
+                )
+            ) {
+                ApertoApp(store)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ApertoApp(store: PolicyStore) {
+    val context = LocalContext.current
+    var state by remember { mutableStateOf(store.load()) }
+    var vpnActive by remember { mutableStateOf(ApertoVpnService.isRunning) }
+    var tab by remember { mutableIntStateOf(0) }
+
+    fun update(next: AndroidAppState) {
+        state = next
+        store.save(next)
+        if (vpnActive) {
+            val reload = Intent(context, ApertoVpnService::class.java).setAction(ApertoVpnService.ACTION_RELOAD)
+            context.startService(reload)
+        }
+    }
+
+    val vpnLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val start = Intent(context, ApertoVpnService::class.java).setAction(ApertoVpnService.ACTION_START)
+            context.startForegroundService(start)
+            vpnActive = true
+        }
+    }
+
+    fun toggleVpn(enable: Boolean) {
+        if (enable) {
+            val prepare = VpnService.prepare(context)
+            if (prepare != null) {
+                vpnLauncher.launch(prepare)
+            } else {
+                val start = Intent(context, ApertoVpnService::class.java).setAction(ApertoVpnService.ACTION_START)
+                context.startForegroundService(start)
+                vpnActive = true
+            }
+        } else if (!state.commitmentLocked) {
+            val stop = Intent(context, ApertoVpnService::class.java).setAction(ApertoVpnService.ACTION_STOP)
+            context.startService(stop)
+            vpnActive = false
+        }
+    }
+
+    if (!state.onboardingComplete) {
+        OnboardingScreen(
+            onStart = {
+                update(state.copy(onboardingComplete = true))
+            }
+        )
+        return
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Aperto", fontWeight = FontWeight.Bold) }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Focus") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Flag, null) }, label = { Text("Goals") })
+                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Shield, null) }, label = { Text("Filters") })
+                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Lock, null) }, label = { Text("Lock") })
+                NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
+            }
+        }
+    ) { innerPadding ->
+        Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+            when (tab) {
+                0 -> DashboardScreen(state, vpnActive, ::toggleVpn) { mins ->
+                    update(state.copy(usedAllowanceMinutes = state.usedAllowanceMinutes + mins))
+                }
+                1 -> GoalsScreen(state) { goals -> update(state.copy(goals = goals)) }
+                2 -> FiltersScreen(state, ::update)
+                3 -> CommitmentLockScreen(state, ::update)
+                4 -> SettingsScreen(state, ::update)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingScreen(onStart: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Aperto", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text("Open to what matters. Closed to the noise.", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "Aperto filters distractions locally on your device using an on-device VPN shield, " +
+                "goal-aligned rules, recreation allowances, and optional Commitment Locks. " +
+                "Zero browsing history ever leaves your phone.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(28.dp))
+        Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
+            Text("Get Started")
+        }
+    }
+}
+
+@Composable
+private fun DashboardScreen(
+    state: AndroidAppState,
+    vpnActive: Boolean,
+    onToggleVpn: (Boolean) -> Unit,
+    onConsumeAllowance: (Int) -> Unit
+) {
+    val remaining = (state.dailyAllowanceMinutes - state.usedAllowanceMinutes).coerceAtLeast(0)
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Local VPN Focus Shield", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(if (vpnActive) "Active — filtering blocked domains on-device." else "Inactive — tap to grant VPN permission and activate.")
+                Button(
+                    onClick = { onToggleVpn(!vpnActive) },
+                    enabled = !vpnActive || !state.commitmentLocked
+                ) {
+                    Text(if (vpnActive) (if (state.commitmentLocked) "Locked Active" else "Stop Shield") else "Activate Shield")
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Schedule Mode: ${state.scheduleMode.uppercase()}", fontWeight = FontWeight.SemiBold)
+                Text("Recreation Allowance: ${state.usedAllowanceMinutes}m / ${state.dailyAllowanceMinutes}m ($remaining min left)")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onConsumeAllowance(15) }) { Text("+15m used") }
+                    OutlinedButton(onClick = { onConsumeAllowance(30) }) { Text("+30m used") }
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Active Rules Summary", fontWeight = FontWeight.SemiBold)
+                Text("Blocked domains: ${state.blockedDomains.size}")
+                Text("Blocked apps: ${state.blockedPackages.size}")
+                Text("Goals tracked: ${state.goals.size}")
+                Text("Commitment Lock: ${if (state.commitmentLocked) "ACTIVE (${state.commitmentName})" else "Flexible Mode"}")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalsScreen(state: AndroidAppState, onSaveGoals: (List<AndroidGoal>) -> Unit) {
+    var input by remember { mutableStateOf("") }
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text("New goal") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            Button(onClick = {
+                val trimmed = input.trim()
+                if (trimmed.isNotEmpty()) {
+                    onSaveGoals(state.goals + AndroidGoal(id = UUID.randomUUID().toString(), title = trimmed))
+                    input = ""
+                }
+            }) { Text("Add") }
+        }
+        if (state.goals.isEmpty()) {
+            Text("No goals yet. Add your first focus goal above.")
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.goals, key = { it.id }) { goal ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = goal.completed,
+                                onCheckedChange = { checked ->
+                                    onSaveGoals(state.goals.map { if (it.id == goal.id) it.copy(completed = checked) else it })
+                                }
+                            )
+                            Text(goal.title, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { onSaveGoals(state.goals.filterNot { it.id == goal.id }) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
+    var newDomain by remember { mutableStateOf("") }
+    var newPkg by remember { mutableStateOf("") }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Selective Content Filters", fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Block YouTube Shorts URLs", modifier = Modifier.weight(1f))
+                        Switch(checked = state.blockYouTubeShorts, enabled = !state.commitmentLocked, onCheckedChange = { onUpdate(state.copy(blockYouTubeShorts = it)) })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Block Instagram Reels URLs", modifier = Modifier.weight(1f))
+                        Switch(checked = state.blockInstagramReels, enabled = !state.commitmentLocked, onCheckedChange = { onUpdate(state.copy(blockInstagramReels = it)) })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Block Instagram Explore", modifier = Modifier.weight(1f))
+                        Switch(checked = state.blockInstagramExplore, enabled = !state.commitmentLocked, onCheckedChange = { onUpdate(state.copy(blockInstagramExplore = it)) })
+                    }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Blocked Websites (${state.blockedDomains.size})", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = newDomain, onValueChange = { newDomain = it }, label = { Text("e.g. reddit.com") }, modifier = Modifier.weight(1f), singleLine = true)
+                        Button(onClick = {
+                            val d = newDomain.trim().lowercase()
+                            if (d.contains(".")) {
+                                onUpdate(state.copy(blockedDomains = state.blockedDomains + d))
+                                newDomain = ""
+                            }
+                        }) { Text("Add") }
+                    }
+                    state.blockedDomains.sorted().forEach { d ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(d, modifier = Modifier.weight(1f))
+                            if (!state.commitmentLocked) {
+                                TextButton(onClick = { onUpdate(state.copy(blockedDomains = state.blockedDomains - d)) }) { Text("Remove") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Blocked Apps (${state.blockedPackages.size})", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = newPkg, onValueChange = { newPkg = it }, label = { Text("Package name") }, modifier = Modifier.weight(1f), singleLine = true)
+                        Button(onClick = {
+                            val p = newPkg.trim()
+                            if (p.contains(".")) {
+                                onUpdate(state.copy(blockedPackages = state.blockedPackages + p))
+                                newPkg = ""
+                            }
+                        }) { Text("Add") }
+                    }
+                    state.blockedPackages.sorted().forEach { pkg ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(pkg, modifier = Modifier.weight(1f))
+                            if (!state.commitmentLocked) {
+                                TextButton(onClick = { onUpdate(state.copy(blockedPackages = state.blockedPackages - pkg)) }) { Text("Remove") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
+    var name by remember { mutableStateOf(state.commitmentName.ifEmpty { "Focus Sprint" }) }
+    var pubkey by remember { mutableStateOf(state.trustedPublicKeyHex) }
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Commitment Lock", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            if (state.commitmentLocked)
+                "LOCKED: '${state.commitmentName}' is active. Disabling shields or removing blocked rules is prevented in-app until released."
+            else
+                "Lock your current rules during a focus commitment. Provide a trusted contact's Ed25519 public key generated off-device."
+        )
+        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Commitment name") }, enabled = !state.commitmentLocked, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = pubkey, onValueChange = { pubkey = it }, label = { Text("Trusted Contact Ed25519 Public Key (hex)") }, enabled = !state.commitmentLocked, modifier = Modifier.fillMaxWidth())
+        if (!state.commitmentLocked) {
+            Button(
+                onClick = { onUpdate(state.copy(commitmentLocked = true, commitmentName = name.trim(), trustedPublicKeyHex = pubkey.trim())) },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Activate Commitment Lock") }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Settings & Privacy", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Privacy Controls", fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Local-only mode (no telemetry)", modifier = Modifier.weight(1f))
+                    Switch(checked = state.localOnlyPrivacy, onCheckedChange = { onUpdate(state.copy(localOnlyPrivacy = it)) })
+                }
+                Text("All policy checks, goals, and blocked domain rules remain strictly on this device.")
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Schedule Mode", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("study", "work", "recreation").forEach { mode ->
+                        FilterChip(
+                            selected = state.scheduleMode == mode,
+                            onClick = { onUpdate(state.copy(scheduleMode = mode)) },
+                            label = { Text(mode.replaceFirstChar { it.uppercase() }) }
+                        )
+                    }
+                }
+                Text("Daily Recreation Limit: ${state.dailyAllowanceMinutes} minutes")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onUpdate(state.copy(dailyAllowanceMinutes = (state.dailyAllowanceMinutes - 15).coerceAtLeast(15))) }) { Text("-15m") }
+                    OutlinedButton(enabled = !state.commitmentLocked, onClick = { onUpdate(state.copy(dailyAllowanceMinutes = (state.dailyAllowanceMinutes + 15).coerceAtMost(360))) }) { Text("+15m") }
+                }
+            }
+        }
+    }
+}
