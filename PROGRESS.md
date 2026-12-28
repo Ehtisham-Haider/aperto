@@ -30,5 +30,7 @@
 ## Phase 4 — Security Hardening, Automated Releases & Cross-Platform Parity
 - [x] `v0.3.0` (PR #8): Commitment Lock overwrite fix, locked config tamper protection, strict origin/CSRF checks, hosts injection protection, local analytics IPC, CLI `sign-release`/`verify-release`, automated GitHub Releases + `SHA256SUMS.txt`
 - [x] `v0.4.0` (PR #9): Opt-in `--auto-enforce-secs` daemon loop, per-platform extension analytics, `yt-navigate-finish` SPA listener, schedule sync, desktop Hosts Apply/Restore controls, Android/iOS URL parity
-- [ ] `v0.5.0`: Desktop XSS escaping, analytics breakdown UI, `autoEnforceIntervalSecs` health metadata, Actions Node 24 upgrade, Android CI test job
+- [x] `v0.5.0` (PR #11): Desktop XSS hardening (`escapeHtml()`), analytics breakdown card, `autoEnforceIntervalSecs` health metadata
+- [x] `v0.6.0` (PR #12): Local config export/import (`GET /api/v1/config/export`), `PUT /api/v1/config` domain validation, privacy view accuracy, full XSS escaping, **live ARM64 binary & SHA-256 E2E verified**
+- [ ] `v0.7.0`: Android CI test job, Actions Node 24 upgrade, Tauri 2 packaging, E2EE sync design
 - [ ] External blockers: code-signing certs, Apple `FamilyControls` entitlement, verify send-as alias `contact@ehtishamhaider.dev` before sending any creator outreach

@@ -28,4 +28,6 @@
   - Tagged and published **v0.2.0** GitHub Release with all 5 verified artifacts from run `52325081074`.
   - Developed, tested, CI-validated (6/6 checks green), squash-merged **PR #8**, and auto-published **v0.3.0** (run `52331098844`) with 5 binaries + `SHA256SUMS.txt`.
   - Developed, tested, CI-validated (6/6 checks green), squash-merged **PR #9**, and triggered automated **v0.4.0** release (run `52331678910`).
-  - Prepared `v0.5.0` checkpoint scope in `NEXT_SESSION.md` and `PROJECT_STATE.md`.
+  - Verified **v0.4.0** published, merged checkpoint docs **PR #10**, developed/CI-validated/merged **PR #11** (`v0.5.0`, run `52332592113`), and **PR #12** (`v0.6.0`, run `52333634827`).
+  - Downloaded and **live E2E verified `aperto-daemon-windows-arm64.exe` v0.6.0** against `SHA256SUMS.txt` on physical Windows 11 ARM64 host (health, analytics, config export, evil-Origin `403`, Commitment Lock overwrite `403`, CLI `sign-release` + `/commitment/release`).
+  - Updated `docs/INSTALL.md` and persistent checkpoints for `v0.6.0` and `v0.7.0` scope.
