@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Aperto — Selective Focus & Goal Filter",
+  "version": "0.1.0",
+  "description": "Open to what matters. Closed to the noise. Filter YouTube Shorts, recommendations, Instagram Reels, and distracting websites while keeping educational content.",
+  "permissions": ["storage", "tabs"],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://*.instagram.com/*",
+    "*://*.tiktok.com/*",
+    "*://*.reddit.com/*",
+    "*://*.x.com/*",
+    "*://*.twitter.com/*",
+    "*://*.facebook.com/*",
+    "*://*.twitch.tv/*",
+    "*://*.netflix.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Aperto Focus Filter"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["content-youtube.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://*.instagram.com/*"],
+      "js": ["content-instagram.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://*.tiktok.com/*",
+        "*://*.twitch.tv/*",
+        "*://*.netflix.com/*",
+        "*://*.facebook.com/*"
+      ],
+      "js": ["content-sites.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

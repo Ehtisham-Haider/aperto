@@ -1,0 +1,18 @@
+sequenceDiagram
+  actor User
+  participant Agent as Aperto Local Agent
+  actor Contact as Trusted Contact
+
+  User->>Agent: Activate Commitment (e.g. Exam / 1 Month)
+  Agent->>Agent: Create commitment_id & audit log entry
+  Note over Agent: Self-unlock disabled while locked
+  User->>Agent: Request emergency/temporary release
+  Agent-->>Contact: Send commitment_id & release request
+  Contact->>Contact: Authenticate & approve/reject
+  Contact->>Agent: Signed single-use release token (nonce + expiry)
+  Agent->>Agent: Constant-time signature verify + expiry + replay check
+  alt Valid & unused nonce
+    Agent->>Agent: Mark nonce used, record audit log, apply release
+  else Invalid / expired / replayed
+    Agent->>Agent: Reject & log security event; keep lock active
+  end

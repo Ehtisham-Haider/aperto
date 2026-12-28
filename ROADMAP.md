@@ -1,0 +1,33 @@
+# Aperto Roadmap
+
+## Phase 1 — Research & Foundation (Complete / Bootstrapping)
+- Market research, naming (`Aperto`), brand identity, monorepo, documentation, architecture diagrams, CI/CD.
+
+## Phase 2 — First Functional Vertical Slice (Current)
+- `@aperto/core` engine + unit tests (goals, policies, classifier, scheduler, Commitment Lock, adapters)
+- `@aperto/extension` Manifest V3 browser extension (YouTube Shorts/Feed/Autoplay, Instagram Reels/Explore, website blocking)
+- `@aperto/desktop` interactive workspace (Dashboard, Goals, Tasks, Social Filters, Websites, Apps, Schedule, Commitment Lock, Devices, Privacy, Settings)
+- `@aperto/web` landing page with OS/architecture detection
+- `crates/aperto-core` Rust crate foundation
+
+## Phase 3 — Windows Native Completeness
+- Tauri 2 native ARM64 & x64 builds with WebView2
+- Windows native hosts-file / firewall / process restriction service
+- Local SQLite persistence & encrypted key storage (DPAPI)
+- Signed installers (NSIS/MSI) & auto-update channel
+
+## Phase 4 — Android
+- Kotlin + Jetpack Compose client
+- `UsageStatsManager`, `AccessibilityService` (Shorts/Reels detection), local `VpnService` DNS filter
+
+## Phase 5 — Linux & macOS
+- Linux: `/etc/hosts` + systemd helper + Wayland/X11 window monitor
+- macOS: Network Extension / DNS proxy + LaunchDaemon helper
+
+## Phase 6 — iOS
+- SwiftUI + `FamilyControls` / `ManagedSettings` / `DeviceActivity` (entitlement-gated)
+
+## Phase 7 — Advanced Intelligence & Sync
+- Optional local ONNX/embedding content classifier
+- End-to-end encrypted cross-device sync (PostgreSQL + offline-first CRDT/LWW)
+- Accountability groups & smart weekly/monthly review exports

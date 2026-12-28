@@ -1,0 +1,29 @@
+flowchart TD
+  subgraph Clients
+    EXT["Browser Extension (MV3)<br/>YouTube • Instagram • Web Rules"]
+    DESK["Desktop UI (Tauri 2-ready)<br/>Goals • Policies • Commitment"]
+    WEB["Landing Page (@aperto/web)<br/>OS/Arch Detection • Live Demo"]
+  end
+
+  subgraph Core["Shared Local-First Core Engine"]
+    TS["@aperto/core (TypeScript)<br/>Implemented & Tested"]
+    RS["crates/aperto-core (Rust)<br/>Native Scaffold"]
+    GOALS["Goals & Policy Recommender"]
+    CLASS["Hybrid Local Classifier"]
+    SCHED["Offline Scheduler & Allowance"]
+    LOCK["Commitment Lock (HMAC/Ed25519)"]
+    SYNC["Offline-Safe LWW Merge"]
+  end
+
+  subgraph Native["Planned OS-Native Agents (Phases 3-6)"]
+    WIN["Windows x64/ARM64 Daemon"]
+    AND["Android (UsageStats / VPN / A11y)"]
+    UNIX["Linux & macOS Helpers"]
+    IOS["iOS Screen Time"]
+  end
+
+  EXT --> TS
+  DESK --> TS
+  DESK -.-> RS
+  TS --> GOALS & CLASS & SCHED & LOCK & SYNC
+  RS -.-> WIN & UNIX

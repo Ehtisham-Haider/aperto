@@ -1,0 +1,28 @@
+{
+  "name": "aperto-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aperto — Open-source, privacy-first, cross-platform digital distraction control and goal achievement system.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ehtisham-Haider/aperto.git"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "dev:desktop": "pnpm --filter @aperto/desktop dev",
+    "dev:web": "pnpm --filter @aperto/web dev",
+    "build:extension": "pnpm --filter @aperto/extension build",
+    "build:core": "pnpm --filter @aperto/core build",
+    "test:core": "pnpm --filter @aperto/core test"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}

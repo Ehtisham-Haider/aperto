@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Aperto</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; width: 320px; font-family: Inter, -apple-system, 'Segoe UI', sans-serif; background: #F8FAFC; color: #0F172A; }
+    header { background: #0F172A; color: #F8FAFC; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+    .dot { width: 10px; height: 10px; border-radius: 999px; background: #14B8A6; }
+    .dot.off { background: #64748B; }
+    main { padding: 14px 16px 16px; display: grid; gap: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+    .stat { display: flex; justify-content: space-between; align-items: center; background: #F1F5F9; border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #475569; }
+    .stat strong { color: #0D9488; font-size: 14px; }
+    .section { font-size: 11px; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: 0.08em; margin-top: 4px; }
+    input[type="checkbox"] { accent-color: #0D9488; width: 16px; height: 16px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span id="statusDot" class="dot"></span> Aperto</div>
+    <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+      <input id="enabled" type="checkbox" checked /> Active
+    </label>
+  </header>
+  <main>
+    <div class="stat">
+      <span>Distractions filtered today</span>
+      <strong id="blockedCount">0</strong>
+    </div>
+    <div class="section">YouTube</div>
+    <label class="row"><span>Block Shorts</span><input id="ytShorts" type="checkbox" checked /></label>
+    <label class="row"><span>Hide Home Feed</span><input id="ytHome" type="checkbox" checked /></label>
+    <label class="row"><span>Hide Recommendations</span><input id="ytRecs" type="checkbox" checked /></label>
+    <label class="row"><span>Disable Autoplay</span><input id="ytAuto" type="checkbox" checked /></label>
+    <div class="section">Instagram</div>
+    <label class="row"><span>Block Reels</span><input id="igReels" type="checkbox" checked /></label>
+    <label class="row"><span>Block Explore</span><input id="igExplore" type="checkbox" checked /></label>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

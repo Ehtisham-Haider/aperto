@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Aperto Logo Icon">
+  <title>Aperto</title>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#0F172A"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="none" stroke="#1E293B" stroke-width="2"/>
+  <!-- Outer subtle aperture ring -->
+  <circle cx="128" cy="128" r="78" fill="none" stroke="#334155" stroke-width="1.5" stroke-dasharray="6 8"/>
+  <!-- Interlocking selective aperture arcs -->
+  <path d="M 74 166 A 66 66 0 0 1 142 63" fill="none" stroke="#F8FAFC" stroke-width="20" stroke-linecap="round"/>
+  <path d="M 182 90 A 66 66 0 0 1 114 193" fill="none" stroke="#14B8A6" stroke-width="20" stroke-linecap="round"/>
+  <!-- Focal milestone dot -->
+  <circle cx="128" cy="128" r="14" fill="#F59E0B"/>
+</svg>

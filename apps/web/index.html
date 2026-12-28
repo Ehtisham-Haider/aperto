@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aperto — Open to what matters. Closed to the noise.</title>
+  <meta name="description" content="Open-source, privacy-first, cross-platform digital distraction control and goal achievement system." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <svg width="28" height="28" viewBox="0 0 256 256" aria-hidden="true">
+          <rect x="8" y="8" width="240" height="240" rx="56" fill="#0F172A"/>
+          <path d="M 74 166 A 66 66 0 0 1 142 63" fill="none" stroke="#F8FAFC" stroke-width="22" stroke-linecap="round"/>
+          <path d="M 182 90 A 66 66 0 0 1 114 193" fill="none" stroke="#14B8A6" stroke-width="22" stroke-linecap="round"/>
+          <circle cx="128" cy="128" r="14" fill="#F59E0B"/>
+        </svg>
+        Aperto
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#platforms">Platforms</a>
+        <a href="#commitment">Commitment Lock</a>
+        <a href="#download">Download</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <a class="btn btn-primary" href="https://github.com/Ehtisham-Haider/aperto" target="_blank" rel="noreferrer">View on GitHub</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">Open-Source • Local-First • MIT Licensed</div>
+          <h1>Open to what matters.<br />Closed to the noise.</h1>
+          <p class="lead">
+            Don't disconnect from the digital world. Keep programming tutorials, lectures, and docs open while Aperto filters YouTube Shorts, Reels, gaming streams, and algorithmic feeds around your goals.
+          </p>
+          <div class="cta-row">
+            <a id="primaryDownloadBtn" class="btn btn-teal" href="#download">Download Aperto</a>
+            <a class="btn btn-outline" href="#platforms">Check Platform Matrix</a>
+          </div>
+          <div class="detected-note" id="detectedPlatformText">Detecting your OS and architecture…</div>
+        </div>
+
+        <div class="hero-card">
+          <div class="demo-title">Live Selective Filter Demo (Runs Locally)</div>
+          <input id="demoInput" class="demo-input" type="text" value="https://www.youtube.com/shorts/abc123 — 60s prank" aria-label="Test URL or video title" />
+          <div class="demo-presets">
+            <button class="chip" type="button" data-sample="https://www.youtube.com/shorts/abc123 — 60s prank">YouTube Short</button>
+            <button class="chip" type="button" data-sample="https://www.youtube.com/watch?v=rust — Rust Ownership Tutorial">Rust Tutorial</button>
+            <button class="chip" type="button" data-sample="https://www.instagram.com/reels/xyz/">Instagram Reels</button>
+            <button class="chip" type="button" data-sample="https://www.instagram.com/direct/inbox/">Instagram DMs</button>
+            <button class="chip" type="button" data-sample="https://www.twitch.tv/directory">Twitch Gaming</button>
+          </div>
+          <div class="demo-result" id="demoResult">
+            <span class="badge badge-block">Block</span>
+            <div style="font-weight:600;margin-bottom:4px;">YouTube Shorts are blocked while full videos remain controllable</div>
+            <div style="font-size:13px;color:#475569;">Rule: <code>youtube.blockShorts</code> • Confidence: 100% • Local heuristic</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block alt" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="kicker">Why Aperto Is Different</div>
+          <h2>Conventional blockers shut off entire sites.<br />Aperto shapes your environment around your goals.</h2>
+          <p>Built as a unified system connecting personal goals, daily tasks, selective filtering, offline schedules, and accountable Commitment Locks.</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Granular YouTube Control</h3>
+            <p>Block Shorts, hide the Home Feed, strip recommendations, and disable autoplay—while keeping programming tutorials and allowlisted channels open.</p>
+          </div>
+          <div class="card">
+            <h3>Goal-Aligned Policies</h3>
+            <p>Create 2027 resolutions, annual goals, milestones, and daily/weekly tasks. Aperto suggests matching focus rules while leaving you in control.</p>
+          </div>
+          <div class="card">
+            <h3>Instagram, Reddit, X &amp; More</h3>
+            <p>Independent platform adapters block Reels, Explore, and algorithmic feeds without breaking DMs or breaking the entire app when one platform updates.</p>
+          </div>
+          <div class="card">
+            <h3>Daily Recreation Allowance</h3>
+            <p>Give yourself a deliberate budget (e.g., 2 hours/day) with custom reset times. When the allowance ends, configured focus rules activate offline.</p>
+          </div>
+          <div class="card">
+            <h3>Local-First Hybrid Classifier</h3>
+            <p>Rules, channel lists, keywords, and local metadata scoring run with zero cloud round-trips. Your browsing history never leaves your device.</p>
+          </div>
+          <div class="card" id="commitment">
+            <h3>Trusted-Contact Commitment Lock</h3>
+            <p>Lock rules for exam sprints, 1 month, 6 months, or 1 year. Releases use signed single-use tokens with expiration, replay protection, and full audit logs.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="platforms">
+      <div class="container">
+        <div class="section-head">
+          <div class="kicker">Honest Compatibility Matrix</div>
+          <h2>Clear about what works today and what is next.</h2>
+          <p>We never claim an OS supports enforcement capabilities it prohibits.</p>
+        </div>
+        <table class="compat">
+          <thead>
+            <tr>
+              <th>Platform / Target</th>
+              <th>Status (v0.1.0)</th>
+              <th>Supported Mechanism</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Browser Extension (Chrome, Edge, Firefox)</strong></td>
+              <td><span class="badge badge-allow">Working Now</span></td>
+              <td>Manifest V3 content scripts &amp; local storage (YouTube, Instagram, domain rules)</td>
+            </tr>
+            <tr>
+              <td><strong>Desktop Workspace UI + Core Engine</strong></td>
+              <td><span class="badge badge-allow">Working Now</span></td>
+              <td><code>@aperto/core</code> + interactive desktop workspace (goals, schedules, Commitment Lock)</td>
+            </tr>
+            <tr>
+              <td><strong>Windows x64 &amp; ARM64 Native Agent</strong></td>
+              <td><span class="badge badge-friction">Phase 3</span></td>
+              <td>Tauri 2 + Rust <code>aperto-core</code> + hosts/process rules (planned)</td>
+            </tr>
+            <tr>
+              <td><strong>Android</strong></td>
+              <td><span class="badge badge-friction">Phase 4</span></td>
+              <td>Kotlin + <code>UsageStats</code> + <code>AccessibilityService</code> + local <code>VpnService</code></td>
+            </tr>
+            <tr>
+              <td><strong>Linux &amp; macOS Native Agents</strong></td>
+              <td><span class="badge badge-friction">Phase 5</span></td>
+              <td><code>/etc/hosts</code> + systemd/LaunchDaemon + window monitor</td>
+            </tr>
+            <tr>
+              <td><strong>iOS</strong></td>
+              <td><span class="badge badge-friction">Phase 6</span></td>
+              <td>SwiftUI + <code>FamilyControls</code> / <code>ManagedSettings</code> (entitlement-gated)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="block alt" id="download">
+      <div class="container">
+        <div class="section-head">
+          <div class="kicker">Get Started</div>
+          <h2>Make 2027 the year you actually achieve your resolutions.</h2>
+          <p>Run the v0.1.0 source build and Manifest V3 browser extension today, or watch releases for signed native installers.</p>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Recommended for Your Device</h3>
+            <p id="downloadRecommendation" style="margin-bottom:14px;">Detecting architecture…</p>
+            <a class="btn btn-teal" href="https://github.com/Ehtisham-Haider/aperto" target="_blank" rel="noreferrer">Open GitHub Repository</a>
+          </div>
+          <div class="card">
+            <h3>Load Browser Extension (Developer Mode)</h3>
+            <p style="font-family:var(--mono);font-size:12px;background:var(--surface-alt);padding:12px;border-radius:8px;color:var(--ink);">
+              pnpm install &amp;&amp; pnpm build:extension<br />
+              Load unpacked: apps/extension/dist
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="faq">
+      <div class="container" style="max-width:820px;">
+        <div class="section-head">
+          <div class="kicker">FAQ</div>
+          <h2>Straight answers.</h2>
+        </div>
+        <details class="faq">
+          <summary>Does Aperto send my browsing history to any server or AI API?</summary>
+          <p>No. Classification runs locally using deterministic rules, channel allowlists/blocklists, and keyword heuristics. Optional cloud sync is opt-in and never strips active local restrictions if offline.</p>
+        </details>
+        <details class="faq">
+          <summary>Can I accidentally lock myself out forever?</summary>
+          <p>No. Aperto never implements an irreversible lock. Commitments support expiration dates, trusted-contact signed single-use release tokens, temporary releases, and audited emergency recovery.</p>
+        </details>
+        <details class="faq">
+          <summary>Is Aperto free and open-source?</summary>
+          <p>Yes. Aperto is MIT-licensed and developed openly at github.com/Ehtisham-Haider/aperto.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong style="color:#F8FAFC;">Aperto</strong> — Open to what matters. Closed to the noise.<br />
+        <span style="color:#94A3B8;">MIT License • Local-first • Built in the open</span>
+      </div>
+      <div style="display:flex;gap:20px;">
+        <a href="https://github.com/Ehtisham-Haider/aperto" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/Ehtisham-Haider/aperto/blob/main/docs/PRD.md" target="_blank" rel="noreferrer">Docs</a>
+        <a href="https://github.com/Ehtisham-Haider/aperto/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

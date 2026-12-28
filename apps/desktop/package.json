@@ -1,0 +1,12 @@
+{
+  "name": "@aperto/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "node build.mjs --check",
+    "dev": "node build.mjs --serve",
+    "test": "node build.mjs --check"
+  }
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aperto Desktop</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 256 256" aria-hidden="true">
+        <rect x="8" y="8" width="240" height="240" rx="56" fill="#1E293B"/>
+        <path d="M 74 166 A 66 66 0 0 1 142 63" fill="none" stroke="#F8FAFC" stroke-width="22" stroke-linecap="round"/>
+        <path d="M 182 90 A 66 66 0 0 1 114 193" fill="none" stroke="#14B8A6" stroke-width="22" stroke-linecap="round"/>
+        <circle cx="128" cy="128" r="14" fill="#F59E0B"/>
+      </svg>
+      Aperto
+    </div>
+    <nav class="nav-group" id="sidebarNav">
+      <button class="nav-btn active" data-view="dashboard"><span>Dashboard</span><span class="dot"></span></button>
+      <button class="nav-btn" data-view="goals">Goals &amp; Resolutions</button>
+      <button class="nav-btn" data-view="tasks">Tasks</button>
+      <button class="nav-btn" data-view="social">Social Filters</button>
+      <button class="nav-btn" data-view="websites">Websites &amp; Apps</button>
+      <button class="nav-btn" data-view="schedule">Schedule &amp; Budget</button>
+      <button class="nav-btn" data-view="commitment">Commitment Lock</button>
+      <button class="nav-btn" data-view="privacy">Devices &amp; Privacy</button>
+    </nav>
+    <div class="sidebar-foot" id="lockFooter">
+      <strong>Focus Mode Active</strong>
+      Local-first • Zero telemetry
+    </div>
+  </aside>
+
+  <main class="workspace" id="workspace"></main>
+  <script src="app.js"></script>
+</body>
+</html>
