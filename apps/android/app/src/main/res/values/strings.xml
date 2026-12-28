@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Aperto</string>
+    <string name="vpn_channel_name">Aperto Focus Shield</string>
+    <string name="vpn_notification_title">Aperto Local Shield Active</string>
+    <string name="vpn_notification_text">Filtering distractions locally on-device with zero telemetry.</string>
+</resources>
