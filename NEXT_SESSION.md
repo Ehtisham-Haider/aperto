@@ -8,8 +8,9 @@
    - `aperto-extension-mv3.zip`
    - `SHA256SUMS.txt`
    (and `app-debug.apk` from Android CI).
-2. **Android Real-Device Enforcement:** Implement the DNS packet parser loop inside `ApertoVpnService` TUN descriptor and `UsageStatsManager` foreground-app overlay; validate on Android Emulator & physical phone.
+2. **Android Real-Device Enforcement:** DNS packet parser & TUN sinkhole loop are now implemented (`DnsPacketFilter.kt` + `ApertoVpnService.kt` + `DnsPacketFilterTest.kt`). Next Android step: implement `UsageStatsManager` foreground-app detection & pause overlay service, then validate VPN DNS sinkhole + overlay on an Android Emulator & physical phone (and note Private DNS/DoT bypass caveat).
 3. **Code Signing:** Obtain & configure Windows Authenticode and macOS Developer ID / notarization secrets in GitHub Actions.
 4. **iOS Entitlement:** Submit Apple's `FamilyControls` entitlement request, attach an Xcode project, and validate on a physical iPhone/iPad.
 5. **Clean-Environment Install Testing:** Test Windows ARM64/x64 installers, upgrades, rollback from `.bak`, and safe uninstall on clean VMs/devices.
 6. **Optional E2EE Sync Relay:** Deploy opt-in self-hostable sync server preserving local Commitment Lock rules.
+7. **Desktop App Rules & Goal Management Depth:** Expose dedicated goal/milestone/task delete & app-rule management controls in `apps/desktop` (currently uses daemon config cache + add/toggle) and verify end-to-end with a live `aperto-desktop` + `aperto-daemon` session.

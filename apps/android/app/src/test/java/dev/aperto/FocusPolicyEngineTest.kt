@@ -8,6 +8,7 @@ class FocusPolicyEngineTest {
     fun blocksConfiguredDomainsAndSubdomains() {
         val cfg = AndroidPolicyConfig(blockedDomains = setOf("tiktok.com", "twitch.tv"))
         assertEquals(FilterDecision.BLOCK, FocusPolicyEngine.evaluateDomain("www.tiktok.com", cfg))
+        assertEquals(FilterDecision.BLOCK, FocusPolicyEngine.evaluateDomain("www.tiktok.com.", cfg))
         assertEquals(FilterDecision.BLOCK, FocusPolicyEngine.evaluateDomain("m.twitch.tv", cfg))
         assertEquals(FilterDecision.ALLOW, FocusPolicyEngine.evaluateDomain("github.com", cfg))
     }

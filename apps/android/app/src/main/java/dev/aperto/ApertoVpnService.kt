@@ -4,16 +4,41 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Local-only on-device VPN service for domain-level filtering on Android.
- * Never routes user browsing traffic to any external server.
+ * Local-only on-device VPN service for domain-level DNS filtering on Android.
+ * Routes only DNS traffic sent to the virtual resolver (10.89.0.2/32) through TUN:
+ * - Blocked domains receive an immediate local sinkhole response (0.0.0.0 / :: / NODATA).
+ * - Allowed domains are forwarded via a protected UDP socket to the active network DNS server.
+ * Zero browsing history ever leaves the device to any Aperto server.
+ *
+ * Honest OS limitation: if the user enables system Private DNS (DNS-over-TLS) or browser
+ * DNS-over-HTTPS, those encrypted queries bypass UDP port 53 inspection.
  */
 class ApertoVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
+    private var tunOutput: FileOutputStream? = null
+    private val writeLock = Any()
+    private var readerThread: Thread? = null
+    private var forwardExecutor: ExecutorService? = null
+
+    @Volatile
+    private var loopActive: Boolean = false
+
+    @Volatile
     private var policyConfig: AndroidPolicyConfig = AndroidPolicyConfig()
 
     companion object {
@@ -22,10 +47,22 @@ class ApertoVpnService : VpnService() {
         const val ACTION_RELOAD = "dev.aperto.VPN_RELOAD"
         private const val CHANNEL_ID = "aperto_vpn_shield"
         private const val NOTIFICATION_ID = 1001
+        private const val TUN_MTU = 1500
+        private const val MAX_PACKET_BYTES = 32767
+        private const val UPSTREAM_TIMEOUT_MS = 2500
 
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        private val blockedCounter = AtomicLong(0)
+        private val allowedCounter = AtomicLong(0)
+
+        val blockedDnsCount: Long
+            get() = blockedCounter.get()
+
+        val allowedDnsCount: Long
+            get() = allowedCounter.get()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -44,14 +81,156 @@ class ApertoVpnService : VpnService() {
             else -> {
                 startForeground(NOTIFICATION_ID, buildNotification())
                 if (vpnInterface == null) {
-                    val builder = Builder()
-                        .setSession("Aperto Local Focus Filter")
-                        .addAddress("10.89.0.1", 32)
-                        .addDnsServer("10.89.0.2")
-                    vpnInterface = builder.establish()
-                    isRunning = vpnInterface != null
+                    val established = startShield()
+                    if (!established) {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
                 }
                 return START_STICKY
+            }
+        }
+    }
+
+    private fun startShield(): Boolean {
+        val builder = Builder()
+            .setSession("Aperto Local Focus Filter")
+            .setMtu(TUN_MTU)
+            .addAddress(DnsPacketFilter.VPN_CLIENT_IP, 32)
+            .addDnsServer(DnsPacketFilter.VPN_DNS_SERVER)
+            .addRoute(DnsPacketFilter.VPN_DNS_SERVER, 32)
+
+        // Ensure Aperto's own upstream DNS forwarding cannot loop back into TUN.
+        try {
+            builder.addDisallowedApplication(packageName)
+        } catch (_: Exception) {
+            // Safe fallback; every upstream socket also calls protect(socket).
+        }
+
+        val tun = builder.establish() ?: run {
+            isRunning = false
+            return false
+        }
+
+        vpnInterface = tun
+        val input = FileInputStream(tun.fileDescriptor)
+        val output = FileOutputStream(tun.fileDescriptor)
+        tunOutput = output
+        blockedCounter.set(0)
+        allowedCounter.set(0)
+        loopActive = true
+        isRunning = true
+
+        val executor = Executors.newFixedThreadPool(4)
+        forwardExecutor = executor
+
+        readerThread = Thread({ runDnsPacketLoop(input, executor) }, "ApertoDnsLoop").apply {
+            isDaemon = true
+            start()
+        }
+        return true
+    }
+
+    private fun runDnsPacketLoop(input: FileInputStream, executor: ExecutorService) {
+        val buffer = ByteArray(MAX_PACKET_BYTES)
+        while (loopActive) {
+            val readLen = try {
+                input.read(buffer)
+            } catch (_: Exception) {
+                break
+            }
+            if (readLen <= 0) {
+                continue
+            }
+
+            val query = DnsPacketFilter.parseIpv4UdpDnsQuery(buffer, readLen) ?: continue
+            val currentPacket = buffer.copyOf(readLen)
+            val blocked = FocusPolicyEngine.evaluateDomain(query.qname, policyConfig) == FilterDecision.BLOCK
+
+            if (blocked) {
+                blockedCounter.incrementAndGet()
+                val sinkhole = DnsPacketFilter.buildBlockedDnsResponse(query, currentPacket, useZeroIp = true)
+                writeTunPacket(sinkhole)
+            } else {
+                allowedCounter.incrementAndGet()
+                val payload = DnsPacketFilter.extractDnsPayload(query, currentPacket)
+                if (loopActive) {
+                    try {
+                        executor.execute {
+                            forwardDnsUpstream(query, payload)
+                        }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        // Service shutting down.
+                    }
+                }
+            }
+        }
+    }
+
+    private fun forwardDnsUpstream(query: ParsedDnsQuery, dnsPayload: ByteArray) {
+        val upstreams = resolveUpstreamDnsServers()
+        val respBuf = ByteArray(4096)
+        for (server in upstreams) {
+            if (!loopActive) return
+            var socket: DatagramSocket? = null
+            try {
+                socket = DatagramSocket()
+                if (!protect(socket)) {
+                    continue
+                }
+                socket.soTimeout = UPSTREAM_TIMEOUT_MS
+                val address = InetAddress.getByName(server)
+                val outPacket = DatagramPacket(dnsPayload, dnsPayload.size, address, DnsPacketFilter.DNS_PORT)
+                socket.send(outPacket)
+
+                val inPacket = DatagramPacket(respBuf, respBuf.size)
+                socket.receive(inPacket)
+                if (inPacket.length >= 12) {
+                    val wrapped = DnsPacketFilter.wrapDnsResponseInIpv4Udp(query, respBuf, inPacket.length)
+                    writeTunPacket(wrapped)
+                    return
+                }
+            } catch (_: Exception) {
+                // Try the next upstream resolver.
+            } finally {
+                try {
+                    socket?.close()
+                } catch (_: Exception) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    private fun resolveUpstreamDnsServers(): List<String> {
+        val found = mutableListOf<String>()
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val network = cm?.activeNetwork
+            val props = if (network != null) cm.getLinkProperties(network) else null
+            props?.dnsServers?.forEach { addr ->
+                val ip = addr.hostAddress
+                if (addr is Inet4Address && ip != null && ip != DnsPacketFilter.VPN_DNS_SERVER) {
+                    found.add(ip)
+                }
+            }
+        } catch (_: Exception) {
+            // Fall back to standard public resolvers when link properties are unavailable.
+        }
+        DnsPacketFilter.FALLBACK_UPSTREAM_DNS.forEach { fallback ->
+            if (!found.contains(fallback)) found.add(fallback)
+        }
+        return found
+    }
+
+    private fun writeTunPacket(packet: ByteArray) {
+        synchronized(writeLock) {
+            try {
+                if (loopActive) {
+                    tunOutput?.write(packet)
+                }
+            } catch (_: Exception) {
+                // Tunnel likely closed during shutdown.
             }
         }
     }
@@ -82,9 +261,21 @@ class ApertoVpnService : VpnService() {
     }
 
     private fun stopShield() {
-        vpnInterface?.close()
-        vpnInterface = null
+        loopActive = false
         isRunning = false
+        forwardExecutor?.shutdownNow()
+        forwardExecutor = null
+        try {
+            vpnInterface?.close()
+        } catch (_: Exception) {
+            // ignore
+        }
+        vpnInterface = null
+        synchronized(writeLock) {
+            tunOutput = null
+        }
+        readerThread?.interrupt()
+        readerThread = null
     }
 
     fun shouldBlockDomain(hostname: String): Boolean {

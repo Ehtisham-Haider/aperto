@@ -17,8 +17,9 @@
 - Signed installers (NSIS/MSI) & auto-update channel
 
 ## Phase 4 — Android
-- Kotlin + Jetpack Compose client
-- `UsageStatsManager`, `AccessibilityService` (Shorts/Reels detection), local `VpnService` DNS filter
+- Kotlin + Jetpack Compose client (implemented; `app-debug.apk` built in CI)
+- Local `VpnService` DNS filter (implemented with `DnsPacketFilter` + TUN loop + unit tests; physical device validation pending)
+- `UsageStatsManager` overlay & optional `AccessibilityService` (Shorts/Reels detection) (pending)
 
 ## Phase 5 — Linux & macOS
 - Linux: `/etc/hosts` + systemd helper + Wayland/X11 window monitor

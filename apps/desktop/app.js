@@ -1,7 +1,21 @@
 const STORAGE_KEY = 'aperto_desktop_state_v1';
 const DAEMON_BASE = 'http://127.0.0.1:47321/api/v1';
 
-let daemonStatus = { connected: false, os: null, arch: null, version: null, autoEnforceIntervalSecs: null, hostsFilePath: null, lastScan: null, hostsPreview: null, analytics: null, mediaScan: null };
+let daemonStatus = {
+  connected: false,
+  os: null,
+  arch: null,
+  version: null,
+  autoEnforceIntervalSecs: null,
+  hostsFilePath: null,
+  lastScan: null,
+  hostsPreview: null,
+  analytics: null,
+  mediaScan: null,
+  lastSyncError: null,
+  lastActionNotice: null,
+};
+let daemonConfigCache = null;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -30,6 +44,102 @@ async function daemonFetch(path, options = {}) {
   }
 }
 
+function hydrateStateFromDaemon(cfg, lockedFlag) {
+  daemonConfigCache = structuredClone(cfg);
+  if (Array.isArray(cfg.goals)) {
+    state.goals = cfg.goals.map((g) => ({
+      id: String(g.id ?? 'g-' + Date.now()),
+      title: String(g.title ?? ''),
+      horizon: String(g.horizon ?? 'Annual Goal'),
+      category: String(g.category ?? 'custom'),
+      milestones: Array.isArray(g.milestones)
+        ? g.milestones.map((m) => ({
+            id: String(m.id ?? 'm-' + Date.now()),
+            title: String(m.title ?? ''),
+            done: Boolean(m.completed ?? m.done),
+          }))
+        : [],
+    }));
+  }
+  if (Array.isArray(cfg.tasks)) {
+    state.tasks = cfg.tasks.map((t) => ({
+      id: String(t.id ?? 't-' + Date.now()),
+      goalId: String(t.goalId ?? 'g1'),
+      title: String(t.title ?? ''),
+      cadence: String(t.cadence ?? 'daily'),
+      done: Boolean(t.completed ?? t.done),
+    }));
+  }
+  if (Array.isArray(cfg.blockedDomains)) {
+    state.blockedWebsites = [...cfg.blockedDomains];
+  }
+  if (Array.isArray(cfg.appRules)) {
+    state.blockedApps = cfg.appRules
+      .filter((r) => r.decision === 'block')
+      .map((r) => `${(r.identifiers ?? []).join(', ')} (${r.name})`);
+  }
+  if (cfg.youtube) {
+    state.youtube = {
+      ...state.youtube,
+      blockShorts: cfg.youtube.blockShorts ?? state.youtube.blockShorts,
+      hideHomeFeed: cfg.youtube.hideHomeFeed ?? state.youtube.hideHomeFeed,
+      hideRecommendations: cfg.youtube.hideRecommendations ?? state.youtube.hideRecommendations,
+      disableAutoplay: cfg.youtube.disableAutoplay ?? state.youtube.disableAutoplay,
+      allowProgramming: cfg.youtube.allowProgramming ?? state.youtube.allowProgramming,
+      blockGaming: cfg.youtube.blockGaming ?? state.youtube.blockGaming,
+      allowedChannels: Array.isArray(cfg.youtube.allowedChannels)
+        ? cfg.youtube.allowedChannels
+        : state.youtube.allowedChannels,
+    };
+  }
+  if (cfg.instagram) {
+    state.instagram = {
+      ...state.instagram,
+      blockReels: cfg.instagram.blockReels ?? state.instagram.blockReels,
+      blockExplore: cfg.instagram.blockExplore ?? state.instagram.blockExplore,
+      hideSuggested: cfg.instagram.hideSuggestedPosts ?? cfg.instagram.hideSuggested ?? state.instagram.hideSuggested,
+    };
+  }
+  if (Array.isArray(cfg.scheduleWindows) && cfg.scheduleWindows.length > 0 && cfg.scheduleWindows[0].mode) {
+    state.scheduleMode = cfg.scheduleWindows[0].mode;
+  }
+  if (cfg.allowance) {
+    state.allowance.usedMinutes = cfg.allowance.usedMinutes ?? state.allowance.usedMinutes;
+    state.allowance.limitMinutes = cfg.allowance.dailyLimitMinutes ?? state.allowance.limitMinutes;
+    if (typeof cfg.allowance.resetHour === 'number' && typeof cfg.allowance.resetMinute === 'number') {
+      state.allowance.resetTime = `${String(cfg.allowance.resetHour).padStart(2, '0')}:${String(cfg.allowance.resetMinute).padStart(2, '0')}`;
+    }
+  }
+  if (cfg.commitment) {
+    const c = cfg.commitment;
+    state.commitment = {
+      active: Boolean(lockedFlag),
+      id: String(c.id ?? ''),
+      name: String(c.name ?? ''),
+      preset: String(c.preset ?? '1_month'),
+      endsAt: c.endsAt ?? null,
+      trustedContact: String(c.trustedContactEmail ?? ''),
+      trustedPublicKeyHex: String(c.trustedPublicKeyHex ?? ''),
+      auditLog: Array.isArray(c.auditLog)
+        ? [...c.auditLog]
+            .reverse()
+            .map((e) => `${String(e.timestamp ?? '').slice(0, 16).replace('T', ' ')} — ${e.action}: ${e.details}`)
+        : [],
+    };
+  } else {
+    state.commitment = {
+      active: false,
+      id: '',
+      name: '',
+      preset: '1_month',
+      endsAt: null,
+      trustedContact: '',
+      trustedPublicKeyHex: '',
+      auditLog: [],
+    };
+  }
+}
+
 async function probeDaemon() {
   const health = await daemonFetch('/health');
   if (health.ok && health.data?.ok) {
@@ -44,16 +154,8 @@ async function probeDaemon() {
     };
     const cfg = await daemonFetch('/config');
     if (cfg.ok && cfg.data) {
-      if (Array.isArray(cfg.data.blockedDomains)) {
-        state.blockedWebsites = cfg.data.blockedDomains;
-      }
-      if (cfg.data.youtube) state.youtube = { ...state.youtube, ...cfg.data.youtube };
-      if (cfg.data.instagram) state.instagram = { ...state.instagram, ...cfg.data.instagram };
-      if (cfg.data.allowance) {
-        state.allowance.usedMinutes = cfg.data.allowance.usedMinutes ?? state.allowance.usedMinutes;
-        state.allowance.limitMinutes = cfg.data.allowance.dailyLimitMinutes ?? state.allowance.limitMinutes;
-      }
-      save();
+      hydrateStateFromDaemon(cfg.data, health.data.commitmentLocked);
+      saveLocalOnly();
     }
     const analytics = await daemonFetch('/analytics');
     if (analytics.ok && analytics.data?.ok) {
@@ -86,10 +188,12 @@ const DEFAULT_STATE = {
   scheduleMode: 'study',
   commitment: {
     active: false,
+    id: '',
     name: '',
     preset: '1_month',
     endsAt: null,
     trustedContact: '',
+    trustedPublicKeyHex: '',
     auditLog: [],
   },
 };
@@ -97,16 +201,35 @@ const DEFAULT_STATE = {
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? { ...DEFAULT_STATE, ...JSON.parse(raw) } : structuredClone(DEFAULT_STATE);
+    return raw ? { ...structuredClone(DEFAULT_STATE), ...JSON.parse(raw) } : structuredClone(DEFAULT_STATE);
   } catch {
     return structuredClone(DEFAULT_STATE);
   }
 }
 
-async function syncConfigToDaemon() {
-  if (!daemonStatus.connected) return;
-  const payload = {
-    enabled: true,
+function buildDaemonPayload() {
+  const base = daemonConfigCache ?? {};
+  const baseYt = base.youtube ?? {};
+  const baseIg = base.instagram ?? {};
+  const baseAllowance = base.allowance ?? {};
+  const baseWindows = Array.isArray(base.scheduleWindows) && base.scheduleWindows.length > 0
+    ? structuredClone(base.scheduleWindows)
+    : [
+        {
+          id: 'w-focus',
+          name: 'Deep Focus Morning',
+          mode: state.scheduleMode || 'study',
+          daysOfWeek: [1, 2, 3, 4, 5],
+          startMinute: 480,
+          endMinute: 720,
+          allDay: false,
+          enabled: true,
+        },
+      ];
+  baseWindows[0].mode = state.scheduleMode || baseWindows[0].mode || 'study';
+
+  return {
+    enabled: typeof base.enabled === 'boolean' ? base.enabled : true,
     goals: state.goals.map((g) => ({
       id: g.id,
       title: g.title,
@@ -122,61 +245,88 @@ async function syncConfigToDaemon() {
       completed: Boolean(t.done),
     })),
     youtube: {
-      blockEntireSite: false,
+      blockEntireSite: Boolean(baseYt.blockEntireSite),
       blockShorts: Boolean(state.youtube.blockShorts),
       hideHomeFeed: Boolean(state.youtube.hideHomeFeed),
       hideRecommendations: Boolean(state.youtube.hideRecommendations),
       disableAutoplay: Boolean(state.youtube.disableAutoplay),
       blockGaming: Boolean(state.youtube.blockGaming),
-      blockEntertainment: true,
-      allowEducational: true,
+      blockEntertainment: baseYt.blockEntertainment ?? true,
+      allowEducational: baseYt.allowEducational ?? true,
       allowProgramming: Boolean(state.youtube.allowProgramming),
       allowedChannels: state.youtube.allowedChannels ?? [],
-      blockedChannels: [],
-      allowedKeywords: ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
-      blockedKeywords: ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
+      blockedChannels: baseYt.blockedChannels ?? [],
+      allowedKeywords: baseYt.allowedKeywords ?? ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
+      blockedKeywords: baseYt.blockedKeywords ?? ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
     },
     instagram: {
-      blockEntireSite: false,
+      blockEntireSite: Boolean(baseIg.blockEntireSite),
       blockReels: Boolean(state.instagram.blockReels),
       blockExplore: Boolean(state.instagram.blockExplore),
       hideSuggestedPosts: Boolean(state.instagram.hideSuggested),
-      blockedAccounts: [],
-      allowedAccounts: [],
+      blockedAccounts: baseIg.blockedAccounts ?? [],
+      allowedAccounts: baseIg.allowedAccounts ?? [],
     },
     blockedDomains: state.blockedWebsites ?? [],
-    appRules: [
-      { id: 'app-steam', name: 'Steam', identifiers: ['steam.exe', 'steam'], category: 'game', decision: 'block' },
-      { id: 'app-epic', name: 'Epic Games Launcher', identifiers: ['EpicGamesLauncher.exe'], category: 'game', decision: 'block' },
-    ],
-    scheduleWindows: [
-      {
-        id: 'w-focus',
-        name: 'Deep Focus Morning',
-        mode: state.scheduleMode || 'study',
-        daysOfWeek: [1, 2, 3, 4, 5],
-        startMinute: 480,
-        endMinute: 720,
-        allDay: false,
-        enabled: true,
-      },
-    ],
+    appRules: Array.isArray(base.appRules) && base.appRules.length > 0
+      ? base.appRules
+      : [
+          { id: 'app-steam', name: 'Steam', identifiers: ['steam.exe', 'steam'], category: 'game', decision: 'block' },
+          { id: 'app-epic', name: 'Epic Games Launcher', identifiers: ['EpicGamesLauncher.exe'], category: 'game', decision: 'block' },
+        ],
+    scheduleWindows: baseWindows,
     allowance: {
-      dailyLimitMinutes: Number(state.allowance.limitMinutes) || 120,
-      usedMinutes: Number(state.allowance.usedMinutes) || 0,
-      resetHour: 4,
-      resetMinute: 0,
-      lastResetKey: new Date().toISOString().slice(0, 10),
+      dailyLimitMinutes: Number.isFinite(Number(state.allowance.limitMinutes)) ? Number(state.allowance.limitMinutes) : 120,
+      usedMinutes: Number.isFinite(Number(state.allowance.usedMinutes)) ? Number(state.allowance.usedMinutes) : 0,
+      resetHour: typeof baseAllowance.resetHour === 'number' ? baseAllowance.resetHour : 4,
+      resetMinute: typeof baseAllowance.resetMinute === 'number' ? baseAllowance.resetMinute : 0,
+      lastResetKey: baseAllowance.lastResetKey ?? new Date().toISOString().slice(0, 10),
     },
-    commitment: null,
+    commitment: base.commitment ?? null,
+    analytics: base.analytics ?? {
+      totalBlocked: 0,
+      blockedByPlatform: {},
+      blockedByDomain: {},
+      dailyCounts: {},
+    },
   };
-  await daemonFetch('/config', { method: 'PUT', body: JSON.stringify(payload) });
+}
+
+async function syncConfigToDaemon() {
+  if (!daemonStatus.connected) return;
+  const payload = buildDaemonPayload();
+  const res = await daemonFetch('/config', { method: 'PUT', body: JSON.stringify(payload) });
+  if (!res.ok) {
+    daemonStatus.lastSyncError = res.data?.error ?? `Daemon rejected update (HTTP ${res.status}).`;
+    const cfg = await daemonFetch('/config');
+    const health = await daemonFetch('/health');
+    if (cfg.ok && cfg.data) {
+      hydrateStateFromDaemon(cfg.data, health.ok ? health.data?.commitmentLocked : state.commitment.active);
+      saveLocalOnly();
+    }
+    render();
+    return;
+  }
+  daemonStatus.lastSyncError = null;
+  daemonConfigCache = payload;
 }
 
 let state = loadState();
-function save() {
+function saveLocalOnly() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+function save() {
+  saveLocalOnly();
   syncConfigToDaemon();
+}
+
+function renderSyncBanner() {
+  if (!daemonStatus.lastSyncError) return '';
+  return `<div class="card" style="border-left:4px solid #DC2626;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+    <span style="font-size:13px;color:#991B1B;">${escapeHtml(daemonStatus.lastSyncError)}</span>
+    <button class="btn" id="dismissSyncErrorBtn">Dismiss</button>
+  </div>`;
 }
 
 function renderNav() {
@@ -186,13 +336,15 @@ function renderNav() {
   const foot = document.getElementById('lockFooter');
   if (foot) {
     foot.innerHTML = state.commitment.active
-      ? `<strong>Commitment Lock Active</strong>${escapeHtml(state.commitment.name)} • Ends ${escapeHtml(state.commitment.endsAt ?? '')}`
+      ? `<strong>Commitment Lock Active</strong>${escapeHtml(state.commitment.name)} • Ends ${escapeHtml(String(state.commitment.endsAt ?? '').slice(0, 10))}`
       : `<strong style="color:#14B8A6;">Flexible Mode</strong>Local-first • Zero telemetry`;
   }
 }
 
 function renderDashboard() {
-  const pct = Math.min(100, Math.round((state.allowance.usedMinutes / state.allowance.limitMinutes) * 100));
+  const limit = Number(state.allowance.limitMinutes) || 0;
+  const used = Number(state.allowance.usedMinutes) || 0;
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100;
   const doneTasks = state.tasks.filter((t) => t.done).length;
   return `
     <div class="topbar">
@@ -205,15 +357,15 @@ function renderDashboard() {
           ${daemonStatus.connected ? `● Live Daemon (${escapeHtml(daemonStatus.os)}/${escapeHtml(daemonStatus.arch)})${daemonStatus.autoEnforceIntervalSecs ? ` • Auto ${Number(daemonStatus.autoEnforceIntervalSecs)}s` : ''}` : '○ Standalone Preview (Daemon Offline)'}
         </span>
         <span class="pill ${state.commitment.active ? 'pill-amber' : 'pill-teal'}">
-          ${state.commitment.active ? '🔒 Commitment Lock • Active' : 'Open Policy Mode'}
+          ${state.commitment.active ? 'Commitment Lock • Active' : 'Open Policy Mode'}
         </span>
       </div>
     </div>
     <div class="grid-3">
       <div class="card">
         <div class="kpi-label">Active Streak</div>
-        <div class="kpi-val">${state.streakDays} days</div>
-        <div class="kpi-sub">${daemonStatus.analytics ? `${daemonStatus.analytics.blockedToday ?? 0} distractions blocked today (${daemonStatus.analytics.totalBlocked ?? 0} total)` : 'Consistent goal-aligned sessions'}</div>
+        <div class="kpi-val">${Number(state.streakDays) || 0} days</div>
+        <div class="kpi-sub">${daemonStatus.analytics ? `${Number(daemonStatus.analytics.blockedToday ?? 0)} distractions blocked today (${Number(daemonStatus.analytics.totalBlocked ?? 0)} total)` : 'Consistent goal-aligned sessions'}</div>
       </div>
       <div class="card">
         <div class="kpi-label">Today's Tasks</div>
@@ -222,9 +374,9 @@ function renderDashboard() {
       </div>
       <div class="card">
         <div class="kpi-label">Recreation Allowance</div>
-        <div class="kpi-val">${state.allowance.usedMinutes}m / ${state.allowance.limitMinutes}m</div>
+        <div class="kpi-val">${used}m / ${limit}m</div>
         <div class="bar-track"><div class="bar-fill ${pct > 80 ? 'warn' : ''}" style="width:${pct}%"></div></div>
-        <div class="kpi-sub">Resets daily at ${state.allowance.resetTime}</div>
+        <div class="kpi-sub">Resets daily at ${escapeHtml(state.allowance.resetTime)}</div>
       </div>
     </div>
     <div class="grid-2">
@@ -279,12 +431,12 @@ function renderGoals() {
     <div class="grid-2">
       ${state.goals.map((g) => `
         <div class="card">
-          <div class="pill pill-teal" style="margin-bottom:8px;">${g.horizon}</div>
-          <h2>${g.title}</h2>
+          <div class="pill pill-teal" style="margin-bottom:8px;">${escapeHtml(g.horizon)}</div>
+          <h2>${escapeHtml(g.title)}</h2>
           ${g.milestones.map((m) => `
             <label class="row">
-              <span style="${m.done ? 'text-decoration:line-through;color:#64748B;' : ''}">${m.title}</span>
-              <input class="toggle" type="checkbox" data-milestone="${g.id}:${m.id}" ${m.done ? 'checked' : ''} />
+              <span style="${m.done ? 'text-decoration:line-through;color:#64748B;' : ''}">${escapeHtml(m.title)}</span>
+              <input class="toggle" type="checkbox" data-milestone="${escapeHtml(g.id)}:${escapeHtml(m.id)}" ${m.done ? 'checked' : ''} />
             </label>
           `).join('')}
         </div>
@@ -311,7 +463,7 @@ function renderTasks() {
             <span style="${t.done ? 'text-decoration:line-through;color:#64748B;' : 'font-weight:500;'}">${escapeHtml(t.title)}</span>
             <small>${escapeHtml(t.cadence)}</small>
           </div>
-          <input class="toggle" type="checkbox" data-task="${t.id}" ${t.done ? 'checked' : ''} />
+          <input class="toggle" type="checkbox" data-task="${escapeHtml(t.id)}" ${t.done ? 'checked' : ''} />
         </label>
       `).join('')}
       <form class="inline-form" id="addTaskForm">
@@ -335,7 +487,7 @@ function renderSocial() {
         <label class="row"><span>Disable Autoplay</span><input class="toggle" type="checkbox" data-yt="disableAutoplay" ${state.youtube.disableAutoplay ? 'checked' : ''} /></label>
         <label class="row"><span>Allow Programming Tutorials</span><input class="toggle" type="checkbox" data-yt="allowProgramming" ${state.youtube.allowProgramming ? 'checked' : ''} /></label>
         <label class="row"><span>Block Gaming Videos</span><input class="toggle" type="checkbox" data-yt="blockGaming" ${state.youtube.blockGaming ? 'checked' : ''} /></label>
-        <div style="margin-top:12px;font-size:12px;color:#64748B;">Allowlisted channels: ${state.youtube.allowedChannels.join(', ')}</div>
+        <div style="margin-top:12px;font-size:12px;color:#64748B;">Allowlisted channels: ${(state.youtube.allowedChannels ?? []).map(escapeHtml).join(', ')}</div>
       </div>
       <div class="card">
         <h2>Instagram Adapter</h2>
@@ -353,7 +505,7 @@ function renderWebsites() {
     <div class="grid-2">
       <div class="card">
         <h2>Blocked Websites</h2>
-        ${state.blockedWebsites.map((d) => `<div class="row"><span>${d}</span><button class="btn" data-remove-site="${d}">Remove</button></div>`).join('')}
+        ${state.blockedWebsites.map((d) => `<div class="row"><span>${escapeHtml(d)}</span><button class="btn" data-remove-site="${escapeHtml(d)}">Remove</button></div>`).join('')}
         <form class="inline-form" id="addSiteForm">
           <input type="text" name="domain" placeholder="e.g. reddit.com" required />
           <button class="btn btn-primary" type="submit">Block</button>
@@ -361,7 +513,7 @@ function renderWebsites() {
       </div>
       <div class="card">
         <h2>Restricted Applications &amp; Games</h2>
-        ${state.blockedApps.map((a) => `<div class="row"><span>${a}</span><span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-amber'}">${daemonStatus.connected ? 'Daemon Monitored' : 'Daemon Offline'}</span></div>`).join('')}
+        ${state.blockedApps.map((a) => `<div class="row"><span>${escapeHtml(a)}</span><span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-amber'}">${daemonStatus.connected ? 'Daemon Monitored' : 'Daemon Offline'}</span></div>`).join('')}
         <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
           <button class="btn btn-teal" id="scanAppsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Scan Running Processes</button>
           <button class="btn" id="previewHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Preview Hosts</button>
@@ -396,11 +548,11 @@ function renderSchedule() {
       </div>
       <div class="row">
         <div><strong>Daily Recreation Allowance (minutes)</strong><small>Once exhausted, configured restrictions activate automatically offline</small></div>
-        <input id="limitInput" type="number" min="0" max="720" value="${state.allowance.limitMinutes}" style="width:100px;" />
+        <input id="limitInput" type="number" min="0" max="720" value="${Number(state.allowance.limitMinutes) || 0}" style="width:100px;" />
       </div>
       <div class="row">
         <div><strong>Daily Reset Time</strong><small>Local system time</small></div>
-        <span style="font-family:var(--mono);font-size:13px;">${state.allowance.resetTime}</span>
+        <span style="font-family:var(--mono);font-size:13px;">${escapeHtml(state.allowance.resetTime)}</span>
       </div>
       <div style="margin-top:12px;">
         <button class="btn btn-teal" id="addUsageBtn">Log +15m Recreation Used</button>
@@ -412,30 +564,49 @@ function renderSchedule() {
 function renderCommitment() {
   return `
     <div class="topbar">
-      <div><h1>Commitment Lock</h1><p>Accountability with trusted-contact signed single-use release tokens. Never irreversible.</p></div>
+      <div><h1>Commitment Lock</h1><p>Accountability with trusted-contact signed single-use Ed25519 release tokens. Never irreversible.</p></div>
       <span class="pill ${state.commitment.active ? 'pill-amber' : 'pill-teal'}">${state.commitment.active ? 'Active' : 'Inactive'}</span>
     </div>
     <div class="grid-2">
       <div class="card">
-        <h2>Current Commitment</h2>
-        <div class="row"><span>Name</span><strong>${state.commitment.name}</strong></div>
-        <div class="row"><span>Ends</span><strong>${state.commitment.endsAt}</strong></div>
-        <div class="row"><span>Trusted Contact</span><strong>${state.commitment.trustedContact}</strong></div>
-        <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;">
-          <button class="btn btn-teal" id="requestReleaseBtn">${state.commitment.active ? 'Log Release Request' : 'Reactivate Commitment'}</button>
-        </div>
-        <div style="margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px;">
-          <label style="display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:6px;">Apply Ed25519 Signed Release Token (JSON)</label>
-          <textarea id="releaseTokenInput" rows="4" placeholder='{"payload":{...},"signatureHex":"..."}' style="width:100%;font-family:var(--mono);font-size:11px;padding:8px;border:1px solid #CBD5E1;border-radius:8px;box-sizing:border-box;"></textarea>
-          <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
-            <button class="btn btn-primary" id="submitReleaseTokenBtn" ${daemonStatus.connected ? '' : 'disabled'}>Verify &amp; Apply via Daemon</button>
-            <span id="releaseTokenStatus" style="font-size:12px;color:#475569;">${daemonStatus.connected ? '' : 'Start aperto-daemon to verify cryptographic release tokens.'}</span>
+        <h2>${state.commitment.active ? 'Active Commitment' : 'Activate Commitment Lock'}</h2>
+        ${state.commitment.active ? `
+          <div class="row"><span>Commitment ID</span><strong style="font-family:var(--mono);font-size:12px;">${escapeHtml(state.commitment.id)}</strong></div>
+          <div class="row"><span>Name</span><strong>${escapeHtml(state.commitment.name)}</strong></div>
+          <div class="row"><span>Ends</span><strong>${escapeHtml(state.commitment.endsAt ?? '')}</strong></div>
+          <div class="row"><span>Trusted Contact</span><strong>${escapeHtml(state.commitment.trustedContact || 'None')}</strong></div>
+          <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;">
+            <button class="btn btn-teal" id="requestReleaseBtn">Log Release Request</button>
           </div>
-        </div>
+          <div style="margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px;">
+            <label style="display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:6px;">Apply Ed25519 Signed Release Token (JSON)</label>
+            <textarea id="releaseTokenInput" rows="4" placeholder='{"payload":{...},"signatureHex":"..."}' style="width:100%;font-family:var(--mono);font-size:11px;padding:8px;border:1px solid #CBD5E1;border-radius:8px;box-sizing:border-box;"></textarea>
+            <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+              <button class="btn btn-primary" id="submitReleaseTokenBtn" ${daemonStatus.connected ? '' : 'disabled'}>Verify &amp; Apply via Daemon</button>
+              <span id="releaseTokenStatus" style="font-size:12px;color:#475569;">${daemonStatus.connected ? '' : 'Start aperto-daemon to verify cryptographic release tokens.'}</span>
+            </div>
+          </div>
+        ` : `
+          <p style="font-size:13px;color:#475569;margin-top:0;">Enforce your current rules until the end date. Generate an off-device keypair with <code>aperto-daemon keygen</code> and give the private key only to your trusted contact.</p>
+          <form id="activateCommitmentForm" style="display:flex;flex-direction:column;gap:10px;">
+            <input type="text" name="name" placeholder="Commitment name (e.g. Exam Sprint)" required />
+            <select name="preset">
+              <option value="1_week">1 Week (7 days)</option>
+              <option value="exam">Exam Mode (14 days)</option>
+              <option value="1_month">1 Month (30 days)</option>
+              <option value="6_months">6 Months (180 days)</option>
+              <option value="1_year">1 Year (365 days)</option>
+            </select>
+            <input type="email" name="trustedContactEmail" placeholder="Trusted contact email (optional)" />
+            <input type="text" name="trustedPublicKeyHex" placeholder="Trusted contact Ed25519 public key (64 hex chars)" style="font-family:var(--mono);font-size:12px;" />
+            <button class="btn btn-primary" type="submit" ${daemonStatus.connected ? '' : 'disabled'}>Activate Enforced Lock via Daemon</button>
+            <span id="activateCommitmentStatus" style="font-size:12px;color:#475569;">${daemonStatus.connected ? (daemonStatus.lastActionNotice ? escapeHtml(daemonStatus.lastActionNotice) : '') : 'Start aperto-daemon to activate an enforced Ed25519 Commitment Lock.'}</span>
+          </form>
+        `}
       </div>
       <div class="card">
         <h2>Audit Log</h2>
-        ${state.commitment.auditLog.map((e) => `<div class="audit-item">${escapeHtml(e)}</div>`).join('')}
+        ${state.commitment.auditLog.length ? state.commitment.auditLog.map((e) => `<div class="audit-item">${escapeHtml(e)}</div>`).join('') : '<div style="font-size:13px;color:#64748B;">No commitment events recorded yet.</div>'}
       </div>
     </div>
   `;
@@ -476,11 +647,15 @@ function render() {
     commitment: renderCommitment,
     privacy: renderPrivacy,
   };
-  ws.innerHTML = (views[state.view] ?? renderDashboard)();
+  ws.innerHTML = renderSyncBanner() + (views[state.view] ?? renderDashboard)();
   bindEvents();
 }
 
 function bindEvents() {
+  document.getElementById('dismissSyncErrorBtn')?.addEventListener('click', () => {
+    daemonStatus.lastSyncError = null;
+    render();
+  });
   document.querySelectorAll('[data-milestone]').forEach((el) => {
     el.addEventListener('change', () => {
       const [gid, mid] = el.dataset.milestone.split(':');
@@ -530,8 +705,10 @@ function bindEvents() {
   document.getElementById('addSiteForm')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const domain = String(fd.get('domain')).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '');
-    if (domain && !state.blockedWebsites.includes(domain)) state.blockedWebsites.push(domain);
+    const domain = String(fd.get('domain')).trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].replace(/^www\./, '');
+    if (domain && domain.includes('.') && !/\s/.test(domain) && !state.blockedWebsites.includes(domain)) {
+      state.blockedWebsites.push(domain);
+    }
     save(); render();
   });
   document.getElementById('scheduleModeSelect')?.addEventListener('change', (e) => { state.scheduleMode = e.target.value; save(); });
@@ -595,6 +772,34 @@ function bindEvents() {
     }
     render();
   });
+  document.getElementById('activateCommitmentForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const status = document.getElementById('activateCommitmentStatus');
+    const fd = new FormData(e.target);
+    const name = String(fd.get('name') ?? '').trim();
+    const preset = String(fd.get('preset') ?? '1_week');
+    const trustedContactEmail = String(fd.get('trustedContactEmail') ?? '').trim() || null;
+    const trustedPublicKeyHex = String(fd.get('trustedPublicKeyHex') ?? '').trim() || null;
+    if (trustedPublicKeyHex && !/^[0-9a-fA-F]{64}$/.test(trustedPublicKeyHex)) {
+      if (status) {
+        status.textContent = 'Ed25519 public key must be 64 hexadecimal characters.';
+        status.style.color = '#DC2626';
+      }
+      return;
+    }
+    const res = await daemonFetch('/commitment/activate', {
+      method: 'POST',
+      body: JSON.stringify({ name, preset, trustedContactEmail, trustedPublicKeyHex }),
+    });
+    if (res.ok && res.data?.ok) {
+      daemonStatus.lastActionNotice = `Activated commitment ${res.data.commitment?.id ?? ''}.`;
+      daemonStatus.lastSyncError = null;
+      await probeDaemon();
+    } else if (status) {
+      status.textContent = res.data?.error ?? 'Failed to activate commitment lock.';
+      status.style.color = '#DC2626';
+    }
+  });
   document.getElementById('submitReleaseTokenBtn')?.addEventListener('click', async () => {
     const input = document.getElementById('releaseTokenInput');
     const status = document.getElementById('releaseTokenStatus');
@@ -613,28 +818,21 @@ function bindEvents() {
     });
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     if (res.ok && res.data?.ok) {
-      state.commitment.active = false;
-      state.commitment.auditLog.unshift(`${stamp} — Ed25519 release token verified: ${res.data.message}`);
-      status.textContent = res.data.message;
-      status.style.color = '#0D9488';
-      save(); render();
+      daemonStatus.lastActionNotice = res.data.message;
+      await probeDaemon();
     } else {
       const err = res.data?.error ?? 'Token rejected by aperto-daemon.';
       state.commitment.auditLog.unshift(`${stamp} — Release token rejected: ${err}`);
       status.textContent = err;
       status.style.color = '#DC2626';
-      save();
+      saveLocalOnly();
     }
   });
   document.getElementById('requestReleaseBtn')?.addEventListener('click', () => {
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
-    if (state.commitment.active) {
-      state.commitment.auditLog.unshift(`${stamp} — Release request logged for ${state.commitment.trustedContact} (requires Ed25519 signed token via daemon)`);
-    } else {
-      state.commitment.active = true;
-      state.commitment.auditLog.unshift(`${stamp} — Commitment reactivated`);
-    }
-    save(); render();
+    state.commitment.auditLog.unshift(`${stamp} — Release request logged for ${state.commitment.trustedContact || 'trusted contact'} (requires Ed25519 signed token via daemon)`);
+    saveLocalOnly();
+    render();
   });
   document.getElementById('exportConfigBtn')?.addEventListener('click', async () => {
     const status = document.getElementById('backupStatus');
@@ -674,8 +872,8 @@ function bindEvents() {
           status.style.color = '#0D9488';
         }
       } else {
-        state = { ...DEFAULT_STATE, ...parsed };
-        save(); render();
+        state = { ...structuredClone(DEFAULT_STATE), ...parsed };
+        saveLocalOnly(); render();
       }
     } catch {
       if (status) {
@@ -687,7 +885,7 @@ function bindEvents() {
 }
 
 document.querySelectorAll('#sidebarNav .nav-btn').forEach((btn) => {
-  btn.addEventListener('click', () => { state.view = btn.dataset.view; save(); render(); });
+  btn.addEventListener('click', () => { state.view = btn.dataset.view; saveLocalOnly(); render(); });
 });
 
 render();
