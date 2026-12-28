@@ -30,9 +30,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo build --workspace --release
+      - name: Verify desktop embedded binary
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./target/release/aperto-desktop.exe --check
+            node tests/e2e/user-journey.mjs ./target/release/aperto-daemon.exe
+          else
+            ./target/release/aperto-desktop --check
+            node tests/e2e/user-journey.mjs ./target/release/aperto-daemon
+          fi
 
   android-policy-tests:
     runs-on: ubuntu-latest

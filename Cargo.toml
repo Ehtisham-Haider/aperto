@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/aperto-core",
     "crates/aperto-daemon",
+    "crates/aperto-desktop",
 ]
 
 [workspace.package]
