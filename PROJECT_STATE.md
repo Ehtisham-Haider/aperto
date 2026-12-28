@@ -20,7 +20,8 @@
    - Zero-dependency Rust executable embedding `apps/desktop/{index.html,styles.css,app.js}`.
    - Auto-starts/supervises `aperto-daemon`, serves UI over loopback (`127.0.0.1:47322`), opens native frameless app window (`--app=`) with isolated profile.
    - Clean first-run state (no fabricated active Commitment Lock or streak).
-   - Hardened XSS escaping across all views (`goals`, `social`, `websites`, `commitment`), fixed daemon sync (`hideSuggestedPosts` ↔ `hideSuggested`, `saveLocalOnly()` during hydration, preserving `appRules`/`scheduleWindows`/`commitment`/`analytics`, surfacing 403 sync rejections), and added real Ed25519 Commitment Lock activation form (`POST /api/v1/commitment/activate`). Verified by `apps/desktop/tests/desktop.test.mjs` (3/3).
+   - Hardened XSS escaping across all views (`goals`, `tasks`, `social`, `websites`, `commitment`), fixed daemon sync (`hideSuggestedPosts` ↔ `hideSuggested`, `saveLocalOnly()` during hydration, preserving `appRules`/`scheduleWindows`/`commitment`/`analytics`, surfacing 403 sync rejections), and added real Ed25519 Commitment Lock activation form (`POST /api/v1/commitment/activate`).
+   - Added full Goals/Milestones/Tasks CRUD (delete goal, add/remove milestone, goal-linked task creation, delete task) and structured `appRules` management (add/toggle block-or-allow/remove with legacy `blockedApps` migration and daemon sync respecting Commitment Lock rejections). Verified by `apps/desktop/tests/desktop.test.mjs` (4/4).
 3. **Windows Packaging (`packaging/windows/`)**
    - NSIS installer (`aperto.nsi`) generating `Aperto-Setup-windows-x64.exe` and `Aperto-Setup-windows-arm64.exe`.
    - `install.ps1` / `uninstall.ps1` with upgrade backup (`Aperto.bak`), Start Menu/Desktop shortcuts, Scheduled Task auto-start, and Commitment-Lock-aware uninstall.

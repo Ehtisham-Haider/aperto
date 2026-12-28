@@ -74,9 +74,10 @@ function hydrateStateFromDaemon(cfg, lockedFlag) {
     state.blockedWebsites = [...cfg.blockedDomains];
   }
   if (Array.isArray(cfg.appRules)) {
-    state.blockedApps = cfg.appRules
+    state.appRules = cfg.appRules.map((r) => normalizeAppRule(r)).filter(Boolean);
+    state.blockedApps = state.appRules
       .filter((r) => r.decision === 'block')
-      .map((r) => `${(r.identifiers ?? []).join(', ')} (${r.name})`);
+      .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
   }
   if (cfg.youtube) {
     state.youtube = {
@@ -167,6 +168,43 @@ async function probeDaemon() {
   render();
 }
 
+const DEFAULT_APP_RULES = [
+  { id: 'app-steam', name: 'Steam', identifiers: ['steam.exe', 'steam'], category: 'game', decision: 'block' },
+  { id: 'app-epic', name: 'Epic Games Launcher', identifiers: ['EpicGamesLauncher.exe'], category: 'game', decision: 'block' },
+];
+
+function normalizeAppRule(rule) {
+  if (!rule || typeof rule !== 'object') return null;
+  const identifiers = Array.isArray(rule.identifiers)
+    ? rule.identifiers.map((s) => String(s ?? '').trim()).filter(Boolean)
+    : [];
+  const name = String(rule.name ?? '').trim();
+  if (!name || identifiers.length === 0) return null;
+  const decision = ['block', 'allow', 'friction'].includes(rule.decision) ? rule.decision : 'block';
+  return {
+    id: String(rule.id ?? 'app-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6)),
+    name,
+    identifiers,
+    category: String(rule.category ?? 'game').trim() || 'game',
+    decision,
+  };
+}
+
+function parseLegacyBlockedApps(list) {
+  if (!Array.isArray(list)) return structuredClone(DEFAULT_APP_RULES);
+  return list
+    .map((entry, idx) => {
+      const m = String(entry).match(/^(.+?)\s*\((.+?)\)\s*$/);
+      if (m) {
+        const ids = m[1].split(',').map((s) => s.trim()).filter(Boolean);
+        return normalizeAppRule({ id: `app-legacy-${idx}`, name: m[2].trim(), identifiers: ids, category: 'game', decision: 'block' });
+      }
+      const id = String(entry).trim();
+      return id ? normalizeAppRule({ id: `app-legacy-${idx}`, name: id, identifiers: [id], category: 'other', decision: 'block' }) : null;
+    })
+    .filter(Boolean);
+}
+
 const DEFAULT_STATE = {
   view: 'dashboard',
   streakDays: 0,
@@ -185,6 +223,7 @@ const DEFAULT_STATE = {
   instagram: { blockReels: true, blockExplore: true, hideSuggested: true },
   blockedWebsites: ['twitch.tv', 'netflix.com', 'tiktok.com', 'facebook.com'],
   blockedApps: ['steam.exe (Steam)', 'EpicGamesLauncher.exe (Epic Games)'],
+  appRules: structuredClone(DEFAULT_APP_RULES),
   scheduleMode: 'study',
   commitment: {
     active: false,
@@ -201,7 +240,15 @@ const DEFAULT_STATE = {
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? { ...structuredClone(DEFAULT_STATE), ...JSON.parse(raw) } : structuredClone(DEFAULT_STATE);
+    if (!raw) return structuredClone(DEFAULT_STATE);
+    const parsed = JSON.parse(raw);
+    const merged = { ...structuredClone(DEFAULT_STATE), ...parsed };
+    if (!Array.isArray(parsed.appRules)) {
+      merged.appRules = parseLegacyBlockedApps(parsed.blockedApps);
+    } else {
+      merged.appRules = parsed.appRules.map((r) => normalizeAppRule(r)).filter(Boolean);
+    }
+    return merged;
   } catch {
     return structuredClone(DEFAULT_STATE);
   }
@@ -268,12 +315,9 @@ function buildDaemonPayload() {
       allowedAccounts: baseIg.allowedAccounts ?? [],
     },
     blockedDomains: state.blockedWebsites ?? [],
-    appRules: Array.isArray(base.appRules) && base.appRules.length > 0
-      ? base.appRules
-      : [
-          { id: 'app-steam', name: 'Steam', identifiers: ['steam.exe', 'steam'], category: 'game', decision: 'block' },
-          { id: 'app-epic', name: 'Epic Games Launcher', identifiers: ['EpicGamesLauncher.exe'], category: 'game', decision: 'block' },
-        ],
+    appRules: Array.isArray(state.appRules)
+      ? state.appRules.map((r) => normalizeAppRule(r)).filter(Boolean)
+      : structuredClone(DEFAULT_APP_RULES),
     scheduleWindows: baseWindows,
     allowance: {
       dailyLimitMinutes: Number.isFinite(Number(state.allowance.limitMinutes)) ? Number(state.allowance.limitMinutes) : 120,
@@ -431,14 +475,24 @@ function renderGoals() {
     <div class="grid-2">
       ${state.goals.map((g) => `
         <div class="card">
-          <div class="pill pill-teal" style="margin-bottom:8px;">${escapeHtml(g.horizon)}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+            <span class="pill pill-teal">${escapeHtml(g.horizon)}</span>
+            <button class="btn" data-delete-goal="${escapeHtml(g.id)}" title="Delete goal">Delete</button>
+          </div>
           <h2>${escapeHtml(g.title)}</h2>
           ${g.milestones.map((m) => `
-            <label class="row">
-              <span style="${m.done ? 'text-decoration:line-through;color:#64748B;' : ''}">${escapeHtml(m.title)}</span>
-              <input class="toggle" type="checkbox" data-milestone="${escapeHtml(g.id)}:${escapeHtml(m.id)}" ${m.done ? 'checked' : ''} />
-            </label>
-          `).join('')}
+            <div class="row">
+              <label style="display:flex;align-items:center;gap:10px;flex:1;cursor:pointer;">
+                <input class="toggle" type="checkbox" data-milestone="${escapeHtml(g.id)}:${escapeHtml(m.id)}" ${m.done ? 'checked' : ''} />
+                <span style="${m.done ? 'text-decoration:line-through;color:#64748B;' : ''}">${escapeHtml(m.title)}</span>
+              </label>
+              <button class="btn" data-delete-milestone="${escapeHtml(g.id)}:${escapeHtml(m.id)}" title="Remove milestone">Remove</button>
+            </div>
+          `).join('') || '<div style="font-size:12.5px;color:#64748B;padding:6px 0;">No milestones yet.</div>'}
+          <form class="inline-form" data-add-milestone-form="${escapeHtml(g.id)}">
+            <input type="text" name="title" placeholder="Add a milestone…" required />
+            <button class="btn btn-teal" type="submit">Add</button>
+          </form>
         </div>
       `).join('')}
     </div>
@@ -446,6 +500,7 @@ function renderGoals() {
       <h2>Add New Goal or 2027 Resolution</h2>
       <form class="inline-form" id="addGoalForm">
         <input type="text" name="title" placeholder="e.g. Read 24 technical books in 2027" required />
+        <input type="text" name="firstMilestone" placeholder="First milestone (optional)" />
         <select name="horizon"><option>2027 Resolution</option><option>Annual Goal</option><option>Short-Term Objective</option></select>
         <button class="btn btn-teal" type="submit">Add Goal</button>
       </form>
@@ -454,20 +509,29 @@ function renderGoals() {
 }
 
 function renderTasks() {
+  const goalTitleById = new Map(state.goals.map((g) => [g.id, g.title]));
   return `
     <div class="topbar"><div><h1>Tasks</h1><p>Daily and weekly actions linked to your goals.</p></div></div>
     <div class="card">
-      ${state.tasks.map((t) => `
-        <label class="row">
-          <div>
-            <span style="${t.done ? 'text-decoration:line-through;color:#64748B;' : 'font-weight:500;'}">${escapeHtml(t.title)}</span>
-            <small>${escapeHtml(t.cadence)}</small>
-          </div>
-          <input class="toggle" type="checkbox" data-task="${escapeHtml(t.id)}" ${t.done ? 'checked' : ''} />
-        </label>
-      `).join('')}
+      ${state.tasks.map((t) => {
+        const linkedGoal = goalTitleById.get(t.goalId);
+        return `
+        <div class="row">
+          <label style="display:flex;align-items:center;gap:10px;flex:1;cursor:pointer;">
+            <input class="toggle" type="checkbox" data-task="${escapeHtml(t.id)}" ${t.done ? 'checked' : ''} />
+            <div>
+              <span style="${t.done ? 'text-decoration:line-through;color:#64748B;' : 'font-weight:500;'}">${escapeHtml(t.title)}</span>
+              <small>${escapeHtml(t.cadence)}${linkedGoal ? ` • ${escapeHtml(linkedGoal)}` : ''}</small>
+            </div>
+          </label>
+          <button class="btn" data-delete-task="${escapeHtml(t.id)}" title="Delete task">Remove</button>
+        </div>`;
+      }).join('') || '<div style="font-size:13px;color:#64748B;padding:8px 0;">No tasks yet. Add your first daily or weekly action below.</div>'}
       <form class="inline-form" id="addTaskForm">
         <input type="text" name="title" placeholder="Add a daily or weekly task…" required />
+        <select name="goalId">
+          ${state.goals.length ? state.goals.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.title)}</option>`).join('') : '<option value="g1">General</option>'}
+        </select>
         <select name="cadence"><option value="daily">Daily</option><option value="weekly">Weekly</option></select>
         <button class="btn btn-teal" type="submit">Add Task</button>
       </form>
@@ -513,7 +577,36 @@ function renderWebsites() {
       </div>
       <div class="card">
         <h2>Restricted Applications &amp; Games</h2>
-        ${state.blockedApps.map((a) => `<div class="row"><span>${escapeHtml(a)}</span><span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-amber'}">${daemonStatus.connected ? 'Daemon Monitored' : 'Daemon Offline'}</span></div>`).join('')}
+        ${(state.appRules ?? []).map((r) => `
+          <div class="row">
+            <div>
+              <span>${escapeHtml(r.name)}</span>
+              <small>${escapeHtml(r.identifiers.join(', '))} • ${escapeHtml(r.category)}</small>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <button class="btn ${r.decision === 'block' ? 'btn-danger' : ''}" data-toggle-app-rule="${escapeHtml(r.id)}" title="Toggle block/allow">
+                ${escapeHtml(r.decision)}
+              </button>
+              <button class="btn" data-remove-app-rule="${escapeHtml(r.id)}" title="Remove app rule">Remove</button>
+            </div>
+          </div>
+        `).join('') || '<div style="font-size:12.5px;color:#64748B;padding:6px 0;">No app rules configured yet.</div>'}
+        <form class="inline-form" id="addAppRuleForm">
+          <input type="text" name="name" placeholder="App name (e.g. Discord)" required />
+          <input type="text" name="identifiers" placeholder="Process name(s), e.g. discord.exe, discord" required />
+          <select name="category">
+            <option value="game">Game</option>
+            <option value="social">Social</option>
+            <option value="media">Media</option>
+            <option value="other">Other</option>
+          </select>
+          <select name="decision">
+            <option value="block">Block</option>
+            <option value="friction">Friction</option>
+            <option value="allow">Allow</option>
+          </select>
+          <button class="btn btn-primary" type="submit">Add Rule</button>
+        </form>
         <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
           <button class="btn btn-teal" id="scanAppsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Scan Running Processes</button>
           <button class="btn" id="previewHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Preview Hosts</button>
@@ -665,10 +758,44 @@ function bindEvents() {
       save(); render();
     });
   });
+  document.querySelectorAll('[data-delete-goal]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const gid = el.dataset.deleteGoal;
+      state.goals = state.goals.filter((g) => g.id !== gid);
+      state.tasks = state.tasks.filter((t) => t.goalId !== gid);
+      save(); render();
+    });
+  });
+  document.querySelectorAll('[data-delete-milestone]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const [gid, mid] = el.dataset.deleteMilestone.split(':');
+      const goal = state.goals.find((g) => g.id === gid);
+      if (goal) goal.milestones = goal.milestones.filter((m) => m.id !== mid);
+      save(); render();
+    });
+  });
+  document.querySelectorAll('[data-add-milestone-form]').forEach((form) => {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const gid = form.dataset.addMilestoneForm;
+      const title = String(new FormData(form).get('title') ?? '').trim();
+      const goal = state.goals.find((g) => g.id === gid);
+      if (goal && title) {
+        goal.milestones.push({ id: 'm-' + Date.now(), title, done: false });
+        save(); render();
+      }
+    });
+  });
   document.querySelectorAll('[data-task]').forEach((el) => {
     el.addEventListener('change', () => {
       const task = state.tasks.find((t) => t.id === el.dataset.task);
       if (task) task.done = el.checked;
+      save(); render();
+    });
+  });
+  document.querySelectorAll('[data-delete-task]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.tasks = state.tasks.filter((t) => t.id !== el.dataset.deleteTask);
       save(); render();
     });
   });
@@ -684,22 +811,72 @@ function bindEvents() {
       save(); render();
     });
   });
+  document.querySelectorAll('[data-toggle-app-rule]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const rule = (state.appRules ?? []).find((r) => r.id === el.dataset.toggleAppRule);
+      if (!rule) return;
+      rule.decision = rule.decision === 'block' ? 'allow' : 'block';
+      state.blockedApps = state.appRules
+        .filter((r) => r.decision === 'block')
+        .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
+      save(); render();
+    });
+  });
+  document.querySelectorAll('[data-remove-app-rule]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.appRules = (state.appRules ?? []).filter((r) => r.id !== el.dataset.removeAppRule);
+      state.blockedApps = state.appRules
+        .filter((r) => r.decision === 'block')
+        .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
+      save(); render();
+    });
+  });
+  document.getElementById('addAppRuleForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get('name') ?? '').trim();
+    const identifiers = String(fd.get('identifiers') ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const category = String(fd.get('category') ?? 'other');
+    const decision = String(fd.get('decision') ?? 'block');
+    const rule = normalizeAppRule({ id: 'app-' + Date.now(), name, identifiers, category, decision });
+    if (rule) {
+      state.appRules = [...(state.appRules ?? []), rule];
+      state.blockedApps = state.appRules
+        .filter((r) => r.decision === 'block')
+        .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
+      save(); render();
+    }
+  });
   document.getElementById('addGoalForm')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const title = String(fd.get('title') ?? '').trim();
+    const firstMilestone = String(fd.get('firstMilestone') ?? '').trim();
+    if (!title) return;
     state.goals.push({
       id: 'g-' + Date.now(),
-      title: String(fd.get('title')),
+      title,
       horizon: String(fd.get('horizon')),
       category: 'custom',
-      milestones: [{ id: 'm-' + Date.now(), title: 'First milestone', done: false }],
+      milestones: firstMilestone ? [{ id: 'm-' + Date.now(), title: firstMilestone, done: false }] : [],
     });
     save(); render();
   });
   document.getElementById('addTaskForm')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    state.tasks.push({ id: 't-' + Date.now(), goalId: state.goals[0]?.id ?? 'g1', title: String(fd.get('title')), cadence: String(fd.get('cadence')), done: false });
+    const title = String(fd.get('title') ?? '').trim();
+    if (!title) return;
+    state.tasks.push({
+      id: 't-' + Date.now(),
+      goalId: String(fd.get('goalId') ?? state.goals[0]?.id ?? 'g1'),
+      title,
+      cadence: String(fd.get('cadence')),
+      done: false,
+    });
     save(); render();
   });
   document.getElementById('addSiteForm')?.addEventListener('submit', (e) => {
