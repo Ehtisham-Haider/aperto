@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0] — 2026-12-28
+### Added
+- **Local Config Export/Import**: Added `GET /api/v1/config/export` daemon endpoint and desktop **Export / Import Policy JSON** controls in **Devices & Privacy**. Imports are verified against active Commitment Locks when connected to `aperto-daemon`.
+- **Privacy View Accuracy**: Replaced outdated "Planned (Tauri 2 + Rust)" daemon label with live connection/version status.
+
+### Security
+- **Domain Validation on Config Update**: `PUT /api/v1/config` now validates every `blocked_domains` entry with `hosts::is_valid_block_domain` and rejects invalid/injection entries with `400 Bad Request`.
+- **Additional XSS Hardening**: Escaped task titles, cadences, and audit log entries with `escapeHtml()` in `apps/desktop/app.js`.
+
 ## [0.5.0] — 2026-12-28
 ### Added
 - **Local Focus Analytics Breakdown Card**: Desktop Dashboard now renders live per-platform and top blocked-domain breakdowns from `GET /api/v1/analytics`.

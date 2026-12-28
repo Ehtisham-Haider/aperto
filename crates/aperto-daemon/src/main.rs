@@ -276,6 +276,11 @@ fn handle_request(
             let resp = serde_json::to_string(&*cfg).unwrap_or_else(|_| "{}".into());
             send_json(&mut stream, "200 OK", &resp, origin_ref);
         }
+        ("GET", "/api/v1/config/export") => {
+            let cfg = state.lock().unwrap();
+            let resp = serde_json::to_string_pretty(&*cfg).unwrap_or_else(|_| "{}".into());
+            send_json(&mut stream, "200 OK", &resp, origin_ref);
+        }
         ("PUT", "/api/v1/config") => {
             let parsed: ApertoConfig = match serde_json::from_str(body) {
                 Ok(c) => c,
@@ -295,6 +300,23 @@ fn handle_request(
                 .as_ref()
                 .map(|c| is_commitment_locked(c, Utc::now()))
                 .unwrap_or(false);
+            if let Some(bad) = parsed
+                .blocked_domains
+                .iter()
+                .find(|d| !hosts::is_valid_block_domain(&aperto_core::extract_hostname(d)))
+            {
+                send_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &serde_json::json!({
+                        "ok": false,
+                        "error": format!("Invalid blocked domain entry: {bad}")
+                    })
+                    .to_string(),
+                    origin_ref,
+                );
+                return;
+            }
             if locked {
                 if let Some(reason) = is_weakening_locked_config(&cfg, &parsed) {
                     send_json(
