@@ -69,6 +69,44 @@ fn is_weakening_locked_config(current: &ApertoConfig, next: &ApertoConfig) -> Op
     if current.enabled && !next.enabled {
         return Some("Commitment Lock is active. Disabling enforcement requires a valid Ed25519 release token from your trusted contact.");
     }
+    if current.youtube.block_entire_site && !next.youtube.block_entire_site {
+        return Some("Commitment Lock is active. Disabling YouTube site block requires a valid Ed25519 release token.");
+    }
+    if current.youtube.block_shorts && !next.youtube.block_shorts {
+        return Some("Commitment Lock is active. Disabling YouTube Shorts blocking requires a valid Ed25519 release token.");
+    }
+    if current.youtube.hide_home_feed && !next.youtube.hide_home_feed {
+        return Some("Commitment Lock is active. Disabling YouTube Home Feed hiding requires a valid Ed25519 release token.");
+    }
+    if current.youtube.hide_recommendations && !next.youtube.hide_recommendations {
+        return Some("Commitment Lock is active. Disabling YouTube recommendations hiding requires a valid Ed25519 release token.");
+    }
+    if current.youtube.disable_autoplay && !next.youtube.disable_autoplay {
+        return Some("Commitment Lock is active. Re-enabling YouTube autoplay requires a valid Ed25519 release token.");
+    }
+    if current.youtube.block_gaming && !next.youtube.block_gaming {
+        return Some("Commitment Lock is active. Disabling YouTube gaming filter requires a valid Ed25519 release token.");
+    }
+    if current.instagram.block_entire_site && !next.instagram.block_entire_site {
+        return Some("Commitment Lock is active. Disabling Instagram site block requires a valid Ed25519 release token.");
+    }
+    if current.instagram.block_reels && !next.instagram.block_reels {
+        return Some("Commitment Lock is active. Disabling Instagram Reels blocking requires a valid Ed25519 release token.");
+    }
+    if current.instagram.block_explore && !next.instagram.block_explore {
+        return Some("Commitment Lock is active. Disabling Instagram Explore blocking requires a valid Ed25519 release token.");
+    }
+    if current.instagram.hide_suggested_posts && !next.instagram.hide_suggested_posts {
+        return Some("Commitment Lock is active. Disabling Instagram suggested-posts hiding requires a valid Ed25519 release token.");
+    }
+    if next.allowance.daily_limit_minutes > current.allowance.daily_limit_minutes {
+        return Some("Commitment Lock is active. Increasing the daily recreation allowance requires a valid Ed25519 release token.");
+    }
+    if next.allowance.last_reset_key == current.allowance.last_reset_key
+        && next.allowance.used_minutes < current.allowance.used_minutes
+    {
+        return Some("Commitment Lock is active. Resetting used recreation minutes requires a valid Ed25519 release token.");
+    }
     for domain in &current.blocked_domains {
         let low = domain.to_ascii_lowercase();
         if !next.blocked_domains.iter().any(|d| d.to_ascii_lowercase() == low) {
@@ -970,9 +1008,57 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "uninstall" => {
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            let restore_hosts_flag = args.iter().any(|a| a == "--restore-hosts");
+            let purge_config = args.iter().any(|a| a == "--purge-config");
+            let cfg = load_or_default(&cfg_path).unwrap_or_default();
+            let locked = cfg
+                .commitment
+                .as_ref()
+                .map(|c| is_commitment_locked(c, Utc::now()))
+                .unwrap_or(false);
+            if locked && !dry_run {
+                eprintln!("{}", serde_json::json!({
+                    "ok": false,
+                    "error": "Commitment Lock is active. Obtain a valid Ed25519 release token before running uninstall cleanup."
+                }));
+                std::process::exit(1);
+            }
+            let mut actions = Vec::new();
+            if restore_hosts_flag {
+                match hosts::restore_hosts(&hosts::default_hosts_path(), dry_run) {
+                    Ok(_) => actions.push(if dry_run { "would_restore_hosts" } else { "restored_hosts" }),
+                    Err(e) => {
+                        eprintln!("Warning: could not restore hosts file: {e}");
+                        actions.push("hosts_restore_failed");
+                    }
+                }
+            }
+            if purge_config && cfg_path.exists() {
+                if dry_run {
+                    actions.push("would_remove_config");
+                } else {
+                    match std::fs::remove_file(&cfg_path) {
+                        Ok(_) => actions.push("removed_config"),
+                        Err(e) => {
+                            eprintln!("Warning: could not remove config: {e}");
+                            actions.push("config_remove_failed");
+                        }
+                    }
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "dryRun": dry_run,
+                "commitmentLocked": locked,
+                "configPath": cfg_path.display().to_string(),
+                "actions": actions,
+            })).unwrap());
+        }
         _ => {
             eprintln!("Unknown command: {cmd}");
-            eprintln!("Usage: aperto-daemon <serve|status|check-url|apply-hosts|restore-hosts|scan-apps|keygen|sign-release|verify-release>");
+            eprintln!("Usage: aperto-daemon <serve|status|check-url|apply-hosts|restore-hosts|scan-apps|keygen|sign-release|verify-release|uninstall>");
             std::process::exit(1);
         }
     }
@@ -1015,6 +1101,18 @@ mod tests {
         let mut dropped_app = current.clone();
         dropped_app.app_rules.pop();
         assert!(is_weakening_locked_config(&current, &dropped_app).is_some());
+
+        let mut shorts_off = current.clone();
+        shorts_off.youtube.block_shorts = false;
+        assert!(is_weakening_locked_config(&current, &shorts_off).is_some());
+
+        let mut reels_off = current.clone();
+        reels_off.instagram.block_reels = false;
+        assert!(is_weakening_locked_config(&current, &reels_off).is_some());
+
+        let mut more_allowance = current.clone();
+        more_allowance.allowance.daily_limit_minutes += 30;
+        assert!(is_weakening_locked_config(&current, &more_allowance).is_some());
 
         let mut strengthened = current.clone();
         strengthened.blocked_domains.push("reddit.com".into());
