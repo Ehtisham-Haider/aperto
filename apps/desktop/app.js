@@ -67,35 +67,10 @@ async function probeDaemon() {
 
 const DEFAULT_STATE = {
   view: 'dashboard',
-  streakDays: 14,
-  allowance: { usedMinutes: 42, limitMinutes: 120, resetTime: '04:00' },
-  goals: [
-    {
-      id: 'g1',
-      title: 'Learn Systems Programming',
-      horizon: '2027 Resolution',
-      category: 'programming',
-      milestones: [
-        { id: 'm1', title: 'Complete Rust Ownership & Borrowing', done: true },
-        { id: 'm2', title: 'Build local HTTP proxy in Rust', done: false },
-      ],
-    },
-    {
-      id: 'g2',
-      title: 'Ship Open-Source Project (Aperto)',
-      horizon: 'Annual Goal',
-      category: 'programming',
-      milestones: [
-        { id: 'm3', title: 'Publish v0.1.0 core + MV3 extension', done: true },
-        { id: 'm4', title: 'Release Windows ARM64 & x64 installers', done: false },
-      ],
-    },
-  ],
-  tasks: [
-    { id: 't1', goalId: 'g1', title: 'Read Rust Book Chapter 10 (Generics & Traits)', cadence: 'daily', done: false },
-    { id: 't2', goalId: 'g2', title: 'Review YouTube Shorts DOM selectors', cadence: 'daily', done: true },
-    { id: 't3', goalId: 'g1', title: 'Solve 3 ownership exercises without AI hints', cadence: 'weekly', done: false },
-  ],
+  streakDays: 0,
+  allowance: { usedMinutes: 0, limitMinutes: 120, resetTime: '04:00' },
+  goals: [],
+  tasks: [],
   youtube: {
     blockShorts: true,
     hideHomeFeed: true,
@@ -110,12 +85,12 @@ const DEFAULT_STATE = {
   blockedApps: ['steam.exe (Steam)', 'EpicGamesLauncher.exe (Epic Games)'],
   scheduleMode: 'study',
   commitment: {
-    active: true,
-    name: '2027 Q1 Focus Sprint',
+    active: false,
+    name: '',
     preset: '1_month',
-    endsAt: '2027-01-27',
-    trustedContact: 'mentor@example.com',
-    auditLog: ['2026-12-28 19:45 — Commitment activated (1_month)', '2026-12-28 19:45 — Local policy enforcement enabled'],
+    endsAt: null,
+    trustedContact: '',
+    auditLog: [],
   },
 };
 
@@ -211,7 +186,7 @@ function renderNav() {
   const foot = document.getElementById('lockFooter');
   if (foot) {
     foot.innerHTML = state.commitment.active
-      ? `<strong>Commitment Lock Active</strong>${state.commitment.name} • Ends ${state.commitment.endsAt}`
+      ? `<strong>Commitment Lock Active</strong>${escapeHtml(state.commitment.name)} • Ends ${escapeHtml(state.commitment.endsAt ?? '')}`
       : `<strong style="color:#14B8A6;">Flexible Mode</strong>Local-first • Zero telemetry`;
   }
 }
@@ -262,7 +237,7 @@ function renderDashboard() {
       </div>
       <div class="card">
         <h2>Active Goals</h2>
-        ${state.goals.map((g) => {
+        ${state.goals.length ? state.goals.map((g) => {
           const done = g.milestones.filter((m) => m.done).length;
           const p = g.milestones.length ? Math.round((done / g.milestones.length) * 100) : 0;
           return `<div style="margin-bottom:14px;">
@@ -272,7 +247,7 @@ function renderDashboard() {
             <div class="bar-track"><div class="bar-fill" style="width:${p}%"></div></div>
             <div style="font-size:12px;color:#64748B;">${escapeHtml(g.horizon)} • ${done}/${g.milestones.length} milestones</div>
           </div>`;
-        }).join('')}
+        }).join('') : `<p style="font-size:13px;color:#64748B;margin:8px 0;">No goals yet. Open <strong>Goals &amp; Resolutions</strong> to create your first goal.</p>`}
       </div>
     </div>
     ${daemonStatus.analytics ? `
