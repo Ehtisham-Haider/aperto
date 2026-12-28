@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile and test FocusPolicy.swift
         run: |
-          cat > /tmp/test_focus_policy.swift << 'EOF'
+          cat > /tmp/main.swift << 'EOF'
           import Foundation
           let cfg = IOSPolicyConfig(
               enabled: true,
@@ -76,15 +76,15 @@ jobs:
               blockInstagramReels: true,
               blockedDomains: ["tiktok.com", "twitch.tv"]
           )
-          assert(FocusPolicy.evaluateDomain("www.tiktok.com", config: cfg) == .block)
-          assert(FocusPolicy.evaluateDomain("github.com", config: cfg) == .allow)
-          assert(FocusPolicy.evaluateURL("https://www.youtube.com/shorts/abc", config: cfg) == .block)
-          assert(FocusPolicy.evaluateURL("https://www.youtube.com/watch?v=rust", config: cfg) == .allow)
-          assert(FocusPolicy.evaluateURL("https://www.instagram.com/reels/xyz/", config: cfg) == .block)
-          assert(FocusPolicy.evaluateURL("https://www.instagram.com/direct/inbox/", config: cfg) == .allow)
+          precondition(FocusPolicy.evaluateDomain("www.tiktok.com", config: cfg) == .block)
+          precondition(FocusPolicy.evaluateDomain("github.com", config: cfg) == .allow)
+          precondition(FocusPolicy.evaluateURL("https://www.youtube.com/shorts/abc", config: cfg) == .block)
+          precondition(FocusPolicy.evaluateURL("https://www.youtube.com/watch?v=rust", config: cfg) == .allow)
+          precondition(FocusPolicy.evaluateURL("https://www.instagram.com/reels/xyz/", config: cfg) == .block)
+          precondition(FocusPolicy.evaluateURL("https://www.instagram.com/direct/inbox/", config: cfg) == .allow)
           let off = IOSPolicyConfig(enabled: false)
-          assert(FocusPolicy.evaluateURL("https://www.tiktok.com/@u", config: off) == .allow)
+          precondition(FocusPolicy.evaluateURL("https://www.tiktok.com/@u", config: off) == .allow)
           print("FocusPolicy.swift checks passed (7/7)")
           EOF
-          swiftc apps/ios/ApertoCore/FocusPolicy.swift /tmp/test_focus_policy.swift -o /tmp/test_focus_policy
+          swiftc apps/ios/ApertoCore/FocusPolicy.swift /tmp/main.swift -o /tmp/test_focus_policy
           /tmp/test_focus_policy
