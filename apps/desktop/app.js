@@ -1,7 +1,7 @@
 const STORAGE_KEY = 'aperto_desktop_state_v1';
 const DAEMON_BASE = 'http://127.0.0.1:47321/api/v1';
 
-let daemonStatus = { connected: false, os: null, arch: null, version: null, autoEnforceIntervalSecs: null, hostsFilePath: null, lastScan: null, hostsPreview: null, analytics: null };
+let daemonStatus = { connected: false, os: null, arch: null, version: null, autoEnforceIntervalSecs: null, hostsFilePath: null, lastScan: null, hostsPreview: null, analytics: null, mediaScan: null };
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -397,6 +397,15 @@ function renderWebsites() {
         ${daemonStatus.hostsPreview ? `<pre style="margin-top:10px;padding:10px;background:#0F172A;color:#E2E8F0;border-radius:8px;font-size:11px;overflow:auto;max-height:180px;">${escapeHtml(daemonStatus.hostsPreview)}</pre>` : ''}
       </div>
     </div>
+    <div class="card" style="margin-top:16px;">
+      <h2>Local Media Scanner (Read-Only)</h2>
+      <p style="font-size:13px;color:#475569;margin-top:0;">Inspect a local folder for video files without modifying or uploading anything.</p>
+      <form class="inline-form" id="scanMediaForm">
+        <input type="text" name="mediaPath" placeholder="e.g. C:\\Users\\You\\Videos" required />
+        <button class="btn btn-teal" type="submit" ${daemonStatus.connected ? '' : 'disabled'}>Scan Folder</button>
+      </form>
+      ${daemonStatus.mediaScan ? `<div style="margin-top:10px;font-size:12px;color:#475569;">${escapeHtml(daemonStatus.mediaScan.summary)}</div>${daemonStatus.mediaScan.files.length ? `<div style="margin-top:8px;">${daemonStatus.mediaScan.files.map((f) => `<div class="row"><span>${escapeHtml(f.fileName)}</span><span class="pill pill-amber">${escapeHtml(f.extension)} • ${(Number(f.sizeBytes) / 1048576).toFixed(1)} MB</span></div>`).join('')}</div>` : ''}` : ''}
+    </div>
   `;
 }
 
@@ -592,6 +601,22 @@ function bindEvents() {
       daemonStatus.hostsPreview = res.data.content ?? '';
     } else {
       daemonStatus.lastScan = res.data?.error ?? 'Failed to restore hosts file.';
+    }
+    render();
+  });
+  document.getElementById('scanMediaForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const mediaPath = String(new FormData(e.target).get('mediaPath') ?? '').trim();
+    if (!mediaPath) return;
+    const res = await daemonFetch('/media/scan', { method: 'POST', body: JSON.stringify({ path: mediaPath, max_depth: 3 }) });
+    if (res.ok && res.data?.ok && res.data?.report) {
+      const r = res.data.report;
+      daemonStatus.mediaScan = {
+        summary: `Checked ${r.filesChecked} file(s) • ${r.matchCount} media match(es) (${(Number(r.totalSizeBytes) / 1048576).toFixed(1)} MB)${r.truncated ? ' • truncated' : ''}.`,
+        files: (r.matches ?? []).slice(0, 12),
+      };
+    } else {
+      daemonStatus.mediaScan = { summary: res.data?.error ?? 'Unable to scan local media directory.', files: [] };
     }
     render();
   });

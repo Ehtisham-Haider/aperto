@@ -1,6 +1,6 @@
 {
   "name": "aperto-monorepo",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "Aperto — Open-source, privacy-first, cross-platform digital distraction control and goal achievement system.",
   "license": "MIT",

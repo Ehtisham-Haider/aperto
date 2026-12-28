@@ -61,3 +61,30 @@ jobs:
             -d /tmp/kt-out
           java -cp /tmp/kt-out:/tmp/kt-deps/junit.jar:/tmp/kt-deps/hamcrest.jar:/tmp/kt-deps/kotlinc/lib/kotlin-stdlib.jar \
             org.junit.runner.JUnitCore dev.aperto.FocusPolicyEngineTest
+
+  ios-policy-tests:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test FocusPolicy.swift
+        run: |
+          cat > /tmp/main.swift << 'EOF'
+          import Foundation
+          let cfg = IOSPolicyConfig(
+              enabled: true,
+              blockYouTubeShorts: true,
+              blockInstagramReels: true,
+              blockedDomains: ["tiktok.com", "twitch.tv"]
+          )
+          precondition(FocusPolicy.evaluateDomain("www.tiktok.com", config: cfg) == .block)
+          precondition(FocusPolicy.evaluateDomain("github.com", config: cfg) == .allow)
+          precondition(FocusPolicy.evaluateURL("https://www.youtube.com/shorts/abc", config: cfg) == .block)
+          precondition(FocusPolicy.evaluateURL("https://www.youtube.com/watch?v=rust", config: cfg) == .allow)
+          precondition(FocusPolicy.evaluateURL("https://www.instagram.com/reels/xyz/", config: cfg) == .block)
+          precondition(FocusPolicy.evaluateURL("https://www.instagram.com/direct/inbox/", config: cfg) == .allow)
+          let off = IOSPolicyConfig(enabled: false)
+          precondition(FocusPolicy.evaluateURL("https://www.tiktok.com/@u", config: off) == .allow)
+          print("FocusPolicy.swift checks passed (7/7)")
+          EOF
+          swiftc apps/ios/ApertoCore/FocusPolicy.swift /tmp/main.swift -o /tmp/test_focus_policy
+          /tmp/test_focus_policy
