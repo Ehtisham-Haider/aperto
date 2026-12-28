@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.0] — 2026-12-28
+### Changed
+- **Pre-1.0 Documentation & State Sync**: Updated `PROJECT_STATE.md`, `NEXT_SESSION.md`, `docs/INSTALL.md`, and workspace versions to `0.9.0` reflecting all 7 prior published releases (`v0.2.0`–`v0.8.0`) and 5-platform automated CI coverage (Node/TS, Rust Ubuntu, Rust Windows, Android Kotlin, iOS Swift).
+- **v1.0.0 Readiness Checklist**: Documented exact external prerequisites (code-signing certs, Tauri 2 installer bundling, Apple `FamilyControls` entitlement, Android Compose wrapper, optional E2EE sync relay).
+
 ## [0.8.0] — 2026-12-28
 ### Added
 - **Desktop Local Media Scanner UI**: Wired `POST /api/v1/media/scan` into **Websites & Apps** as a read-only folder scanner displaying file count, total size (MB), and escaped matching entries.

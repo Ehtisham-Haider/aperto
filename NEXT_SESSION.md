@@ -1,8 +1,10 @@
 # Next Session Resume Checkpoint
 
-## Next Version: `v0.7.0` — Planned Scope
-1. **Android Gradle Wrapper & CI Test Job**: Add Gradle/Kotlin test execution in `.github/workflows/ci.yml` so `FocusPolicyEngineTest.kt` runs automatically on every PR.
-2. **GitHub Actions Node 24 Upgrade**: Upgrade `actions/checkout`, `actions/setup-node`, `actions/upload-artifact`, and `actions/download-artifact` to Node 24-native versions to eliminate deprecation annotations.
-3. **Tauri 2 Desktop Packaging (Windows ARM64/x64)**: Wire `apps/desktop` into a signed Tauri 2 shell bundling `aperto-daemon`.
-4. **End-to-End Encrypted Sync Design**: Implement optional opt-in E2EE config sync (offline-first CRDT/LWW preserving local Commitment Lock restrictions).
-5. **External Items (need user secrets/entitlements)**: Windows Authenticode / macOS notarization certs, Apple `FamilyControls` entitlement, and verifying `contact@ehtishamhaider.dev` before any creator outreach.
+## Next Version: `v1.0.0` (Public Production Release) — Readiness Checklist
+1. Obtain & configure Windows Authenticode and macOS Developer ID / notarization secrets in GitHub Actions.
+2. Bundle `apps/desktop` + `aperto-daemon` into signed Tauri 2 installers (Windows ARM64/x64 NSIS/MSI, macOS DMG, Linux AppImage/DEB).
+3. Request Apple `FamilyControls` entitlement for native iOS Screen Time shielding.
+4. Add Android Gradle wrapper & Jetpack Compose shell around verified `FocusPolicyEngine.kt` + `ApertoVpnService.kt`.
+5. Optionally deploy hosted E2EE sync relay (PostgreSQL + LWW/CRDT preserving local Commitment Lock restrictions).
+6. Upgrade GitHub Actions steps (`checkout`, `setup-node`, `upload-artifact`, `download-artifact`, `setup-java`) to Node 24-native majors once GA.
+7. Verify `contact@ehtishamhaider.dev` send-as alias before running any creator outreach campaign.
