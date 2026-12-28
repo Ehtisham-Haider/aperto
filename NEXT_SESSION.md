@@ -1,10 +1,15 @@
 # Next Session Resume Checkpoint
 
-## Next Version: `v1.0.0` (Public Production Release) — Readiness Checklist
-1. Obtain & configure Windows Authenticode and macOS Developer ID / notarization secrets in GitHub Actions.
-2. Bundle `apps/desktop` + `aperto-daemon` into signed Tauri 2 installers (Windows ARM64/x64 NSIS/MSI, macOS DMG, Linux AppImage/DEB).
-3. Request Apple `FamilyControls` entitlement for native iOS Screen Time shielding.
-4. Add Android Gradle wrapper & Jetpack Compose shell around verified `FocusPolicyEngine.kt` + `ApertoVpnService.kt`.
-5. Optionally deploy hosted E2EE sync relay (PostgreSQL + LWW/CRDT preserving local Commitment Lock restrictions).
-6. Upgrade GitHub Actions steps (`checkout`, `setup-node`, `upload-artifact`, `download-artifact`, `setup-java`) to Node 24-native majors once GA.
-7. Verify `contact@ehtishamhaider.dev` send-as alias before running any creator outreach campaign.
+## Next Engineering Milestone (Post-Audit)
+1. **Verify Release Artifacts:** Confirm a full tag/release workflow builds and attaches:
+   - `Aperto-Setup-windows-x64.exe` & `Aperto-Setup-windows-arm64.exe`
+   - `aperto_<ver>_amd64.deb`
+   - `Aperto-<ver>-macos-arm64.dmg`
+   - `aperto-extension-mv3.zip`
+   - `SHA256SUMS.txt`
+   (and `app-debug.apk` from Android CI).
+2. **Android Real-Device Enforcement:** Implement the DNS packet parser loop inside `ApertoVpnService` TUN descriptor and `UsageStatsManager` foreground-app overlay; validate on Android Emulator & physical phone.
+3. **Code Signing:** Obtain & configure Windows Authenticode and macOS Developer ID / notarization secrets in GitHub Actions.
+4. **iOS Entitlement:** Submit Apple's `FamilyControls` entitlement request, attach an Xcode project, and validate on a physical iPhone/iPad.
+5. **Clean-Environment Install Testing:** Test Windows ARM64/x64 installers, upgrades, rollback from `.bak`, and safe uninstall on clean VMs/devices.
+6. **Optional E2EE Sync Relay:** Deploy opt-in self-hostable sync server preserving local Commitment Lock rules.
