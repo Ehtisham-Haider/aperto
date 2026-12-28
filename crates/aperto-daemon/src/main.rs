@@ -181,6 +181,7 @@ fn handle_request(
     mut stream: TcpStream,
     state: Arc<Mutex<ApertoConfig>>,
     config_path: PathBuf,
+    auto_enforce_secs: Option<u64>,
 ) {
     let (header_block, body) = match read_http_request(&mut stream) {
         Some(parsed) => parsed,
@@ -263,6 +264,7 @@ fn handle_request(
                 "arch": std::env::consts::ARCH,
                 "enforcementEnabled": cfg.enabled,
                 "commitmentLocked": locked,
+                "autoEnforceIntervalSecs": auto_enforce_secs,
                 "hostsFilePath": hosts::default_hosts_path().display().to_string(),
                 "configPath": config_path.display().to_string(),
             })
@@ -683,7 +685,8 @@ fn serve(port: u16, config_path: PathBuf, auto_enforce_secs: Option<u64>) -> Res
     let cfg = load_or_default(&config_path)?;
     let _ = save_atomic(&config_path, &cfg);
     let state = Arc::new(Mutex::new(cfg));
-    if let Some(interval) = auto_enforce_secs.filter(|s| *s >= 5) {
+    let active_auto_enforce = auto_enforce_secs.filter(|s| *s >= 5);
+    if let Some(interval) = active_auto_enforce {
         let bg_state = Arc::clone(&state);
         thread::spawn(move || loop {
             thread::sleep(std::time::Duration::from_secs(interval));
@@ -717,7 +720,8 @@ fn serve(port: u16, config_path: PathBuf, auto_enforce_secs: Option<u64>) -> Res
     for stream in listener.incoming().flatten() {
         let st = Arc::clone(&state);
         let cp = config_path.clone();
-        thread::spawn(move || handle_request(stream, st, cp));
+        let ae = active_auto_enforce;
+        thread::spawn(move || handle_request(stream, st, cp, ae));
     }
     Ok(())
 }
