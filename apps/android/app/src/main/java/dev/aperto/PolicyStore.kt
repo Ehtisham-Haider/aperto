@@ -21,8 +21,12 @@ data class AndroidAppState(
     val dailyAllowanceMinutes: Int = 120,
     val usedAllowanceMinutes: Int = 0,
     val commitmentLocked: Boolean = false,
+    val commitmentId: String = "",
     val commitmentName: String = "",
+    val commitmentEndsAtIso: String = "",
+    val temporaryReleaseUntilIso: String = "",
     val trustedPublicKeyHex: String = "",
+    val usedNonces: Set<String> = emptySet(),
     val localOnlyPrivacy: Boolean = true,
     val goals: List<AndroidGoal> = emptyList()
 ) {
@@ -34,6 +38,17 @@ data class AndroidAppState(
         blockedDomains = blockedDomains,
         blockedPackages = blockedPackages
     )
+
+    fun toCommitmentLockState(): CommitmentLockState = CommitmentLockState(
+        commitmentId = commitmentId,
+        active = commitmentLocked,
+        trustedPublicKeyHex = trustedPublicKeyHex,
+        endsAtIso = commitmentEndsAtIso,
+        temporaryReleaseUntilIso = temporaryReleaseUntilIso,
+        usedNonces = usedNonces
+    )
+
+    fun isEffectivelyLocked(): Boolean = CommitmentLockVerifier.isEffectivelyLocked(toCommitmentLockState())
 }
 
 /**
@@ -70,8 +85,12 @@ class PolicyStore(context: Context) {
             dailyAllowanceMinutes = prefs.getInt("allowance_limit", 120),
             usedAllowanceMinutes = prefs.getInt("allowance_used", 0),
             commitmentLocked = prefs.getBoolean("commitment_locked", false),
+            commitmentId = prefs.getString("commitment_id", "") ?: "",
             commitmentName = prefs.getString("commitment_name", "") ?: "",
+            commitmentEndsAtIso = prefs.getString("commitment_ends_at", "") ?: "",
+            temporaryReleaseUntilIso = prefs.getString("commitment_temp_release_until", "") ?: "",
             trustedPublicKeyHex = prefs.getString("trusted_pubkey_hex", "") ?: "",
+            usedNonces = prefs.getStringSet("commitment_used_nonces", emptySet())?.toSet() ?: emptySet(),
             localOnlyPrivacy = prefs.getBoolean("local_only_privacy", true),
             goals = goals
         )
@@ -95,8 +114,12 @@ class PolicyStore(context: Context) {
             .putInt("allowance_limit", state.dailyAllowanceMinutes)
             .putInt("allowance_used", state.usedAllowanceMinutes)
             .putBoolean("commitment_locked", state.commitmentLocked)
+            .putString("commitment_id", state.commitmentId)
             .putString("commitment_name", state.commitmentName)
+            .putString("commitment_ends_at", state.commitmentEndsAtIso)
+            .putString("commitment_temp_release_until", state.temporaryReleaseUntilIso)
             .putString("trusted_pubkey_hex", state.trustedPublicKeyHex)
+            .putStringSet("commitment_used_nonces", state.usedNonces)
             .putBoolean("local_only_privacy", state.localOnlyPrivacy)
             .putStringSet("goals", encodedGoals)
             .apply()

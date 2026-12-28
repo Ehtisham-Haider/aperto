@@ -13,6 +13,6 @@
 | P1 | T-009 | Install Rust toolchain on ARM64 host & build `crates/aperto-daemon` | done | Daemon implemented; native ARM64 `link.exe` component needed for local link |
 | P2 | T-010 | Windows native enforcement daemon (hosts file + process policy + IPC) | done | `crates/aperto-daemon` complete with dry-run & real modes |
 | P2 | T-011 | Release automation workflow (Windows ARM64/x64, Linux, macOS, extension zip) | done | Verified run `52325081074` + live ARM64 E2E |
-| P2 | T-012 | Android Kotlin client (UsageStats + Accessibility + VpnService) | in_progress | Compose UI, `PolicyStore`, `DnsPacketFilter` TUN DNS loop, `AppBlockMonitorService` + `BlockedOverlayActivity`, & optional YouTube/Instagram `ApertoAccessibilityService` implemented & CI-verified; Android Ed25519 release-token parity & physical device validation remaining |
+| P2 | T-012 | Android Kotlin client (UsageStats + Accessibility + VpnService) | in_progress | Compose UI, `PolicyStore`, `DnsPacketFilter` TUN DNS loop, `AppBlockMonitorService` + `BlockedOverlayActivity`, optional YouTube/Instagram `ApertoAccessibilityService`, & pure-Kotlin Ed25519 `CommitmentLockVerifier` implemented & CI-verified; physical device validation remaining |
 | P2 | T-013 | Linux systemd & macOS LaunchDaemon native service configs | done | `packaging/linux/` & `packaging/macos/` |
 | P3 | T-014 | iOS Screen Time foundation (Swift core + honest README) | done | Entitlement-gated `FamilyControls` documented |
