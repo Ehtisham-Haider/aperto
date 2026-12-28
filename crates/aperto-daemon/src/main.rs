@@ -282,6 +282,34 @@ fn handle_request(
                 ),
             }
         }
+        ("POST", "/api/v1/apps/enforce") => {
+            #[derive(Deserialize)]
+            struct EnforceReq {
+                #[serde(default = "default_true")]
+                dry_run: bool,
+            }
+            fn default_true() -> bool { true }
+            let req: EnforceReq = serde_json::from_str(body).unwrap_or(EnforceReq { dry_run: true });
+            let cfg = state.lock().unwrap();
+            match process::list_running_processes() {
+                Ok(running) => {
+                    let blocked = process::find_blocked_processes(&running, &cfg.app_rules);
+                    let actions = process::enforce_blocked_processes(&blocked, req.dry_run);
+                    send_json(
+                        &mut stream,
+                        "200 OK",
+                        &serde_json::json!({ "ok": true, "dryRun": req.dry_run, "actions": actions }).to_string(),
+                        origin_ref,
+                    );
+                }
+                Err(e) => send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                ),
+            }
+        }
         ("POST", "/api/v1/hosts/preview") => {
             let cfg = state.lock().unwrap();
             let path = hosts::default_hosts_path();
