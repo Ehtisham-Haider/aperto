@@ -25,4 +25,10 @@
 - [x] Native iOS foundation (`FocusPolicy.swift`, honest capability README)
 - [x] Linux `systemd` unit, macOS `LaunchDaemon` plist, Windows Scheduled Task script
 - [x] Installation guide (`docs/INSTALL.md`), threat model (`docs/SECURITY_AND_THREAT_MODEL.md`), `CHANGELOG.md` v0.2.0
+- [x] Published GitHub Release `v0.2.0` with 5 verified cross-platform artifacts
+
+## Phase 4 — Security Hardening, Automated Releases & Cross-Platform Parity
+- [x] `v0.3.0` (PR #8): Commitment Lock overwrite fix, locked config tamper protection, strict origin/CSRF checks, hosts injection protection, local analytics IPC, CLI `sign-release`/`verify-release`, automated GitHub Releases + `SHA256SUMS.txt`
+- [x] `v0.4.0` (PR #9): Opt-in `--auto-enforce-secs` daemon loop, per-platform extension analytics, `yt-navigate-finish` SPA listener, schedule sync, desktop Hosts Apply/Restore controls, Android/iOS URL parity
+- [ ] `v0.5.0`: Desktop XSS escaping, analytics breakdown UI, `autoEnforceIntervalSecs` health metadata, Actions Node 24 upgrade, Android CI test job
 - [ ] External blockers: code-signing certs, Apple `FamilyControls` entitlement, verify send-as alias `contact@ehtishamhaider.dev` before sending any creator outreach

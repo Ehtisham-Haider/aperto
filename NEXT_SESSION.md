@@ -1,9 +1,9 @@
 # Next Session Resume Checkpoint
 
-## Exact Next Actions (Phase 4+ / Public Release)
-1. Tag `v0.2.0` (`git tag v0.2.0 && git push origin v0.2.0`) to trigger automated release artifacts.
-2. Add code-signing secrets for Windows Authenticode & macOS notarization when available.
-3. Optional local dev convenience: install MSVC C++ ARM64 Build Tools component in Visual Studio Installer so `cargo test` links locally on Windows 11 ARM64 without needing CI.
-4. Load `apps/extension/dist` in Chrome/Edge against live YouTube/Instagram sessions for manual visual QA.
-5. Complete Gradle wrapper setup & Play Store packaging for `apps/android` and request Apple `FamilyControls` entitlement for `apps/ios`.
-6. Verify send-as alias `contact@ehtishamhaider.dev` before running any creator outreach campaign.
+## Next Version: `v0.5.0` — Planned Scope
+1. **Desktop XSS Hardening (`apps/desktop/app.js`)**: Add `escapeHtml()` utility for all user-supplied / daemon-returned strings interpolated into HTML (goals, domains, apps, scan output, audit logs).
+2. **Per-Platform & Top Blocked Domains Dashboard Card**: Render live analytics breakdown from `GET /api/v1/analytics` on the desktop Dashboard.
+3. **Health Metadata Parity**: Include `autoEnforceIntervalSecs` in `GET /api/v1/health` and show auto-enforce status badge in `apps/desktop`.
+4. **Upgrade GitHub Actions to Node 24-compatible versions** (`actions/checkout`, `actions/setup-node`, `actions/upload-artifact`, `actions/download-artifact`) to eliminate Node 20 deprecation warnings.
+5. **Android Gradle Wrapper & CI check**: Add Kotlin/JUnit CI job or Gradle wrapper setup so `FocusPolicyEngineTest.kt` runs automatically in CI.
+6. **Persistent Sync & Export**: Add local JSON config export/import with Commitment Lock tamper validation in `apps/desktop` and `aperto-daemon`.
