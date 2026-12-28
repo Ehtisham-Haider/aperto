@@ -15,36 +15,65 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            arch: x64
             artifact: aperto-daemon-windows-x64.exe
+            desktop_artifact: aperto-desktop-windows-x64.exe
             bin: target/x86_64-pc-windows-msvc/release/aperto-daemon.exe
+            desktop_bin: target/x86_64-pc-windows-msvc/release/aperto-desktop.exe
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
+            arch: arm64
             artifact: aperto-daemon-windows-arm64.exe
+            desktop_artifact: aperto-desktop-windows-arm64.exe
             bin: target/aarch64-pc-windows-msvc/release/aperto-daemon.exe
+            desktop_bin: target/aarch64-pc-windows-msvc/release/aperto-desktop.exe
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            arch: x64
             artifact: aperto-daemon-linux-x64
+            desktop_artifact: aperto-desktop-linux-x64
             bin: target/x86_64-unknown-linux-gnu/release/aperto-daemon
+            desktop_bin: target/x86_64-unknown-linux-gnu/release/aperto-desktop
           - os: macos-latest
             target: aarch64-apple-darwin
+            arch: arm64
             artifact: aperto-daemon-macos-arm64
+            desktop_artifact: aperto-desktop-macos-arm64
             bin: target/aarch64-apple-darwin/release/aperto-daemon
+            desktop_bin: target/aarch64-apple-darwin/release/aperto-desktop
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --package aperto-daemon --target ${{ matrix.target }}
-      - name: Stage artifact
+      - run: cargo build --release --package aperto-daemon --package aperto-desktop --target ${{ matrix.target }}
+      - name: Stage binaries
         shell: bash
         run: |
           mkdir -p dist
           cp "${{ matrix.bin }}" "dist/${{ matrix.artifact }}"
+          cp "${{ matrix.desktop_bin }}" "dist/${{ matrix.desktop_artifact }}"
+      - name: Build Windows NSIS installer
+        if: startsWith(matrix.os, 'windows')
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "nsis-stage"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "${{ matrix.bin }}" (Join-Path $stage "aperto-daemon.exe") -Force
+          Copy-Item "${{ matrix.desktop_bin }}" (Join-Path $stage "aperto-desktop.exe") -Force
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress | Out-Null
+            $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          }
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "0.9.0" }
+          makensis "/DARCH=${{ matrix.arch }}" "/DVERSION=$ver" "/DSTAGE_DIR=$stage" packaging/windows/aperto.nsi
+          Move-Item "packaging/windows/Aperto-Setup-windows-${{ matrix.arch }}.exe" "dist/" -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}
+          name: binaries-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
 
   build-extension:
     runs-on: ubuntu-latest

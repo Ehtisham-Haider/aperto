@@ -1,0 +1,10 @@
+[package]
+name = "aperto-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight native desktop shell and daemon supervisor for Aperto (Windows ARM64/x64, Linux, macOS)."
+
+[[bin]]
+name = "aperto-desktop"
+path = "src/main.rs"
