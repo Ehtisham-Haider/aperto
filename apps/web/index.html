@@ -128,19 +128,19 @@
               <td><code>@aperto/core</code> + interactive desktop workspace (goals, schedules, Commitment Lock)</td>
             </tr>
             <tr>
-              <td><strong>Windows x64 &amp; ARM64 Native Agent</strong></td>
-              <td><span class="badge badge-friction">Phase 3</span></td>
-              <td>Tauri 2 + Rust <code>aperto-core</code> + hosts/process rules (planned)</td>
+              <td><strong>Windows x64 &amp; ARM64 Native Daemon</strong></td>
+              <td><span class="badge badge-allow">Daemon Built (CI)</span></td>
+              <td>Rust <code>aperto-daemon</code> (hosts manager, process scanner, loopback HTTP IPC, Ed25519 Commitment Lock)</td>
             </tr>
             <tr>
               <td><strong>Android</strong></td>
-              <td><span class="badge badge-friction">Phase 4</span></td>
-              <td>Kotlin + <code>UsageStats</code> + <code>AccessibilityService</code> + local <code>VpnService</code></td>
+              <td><span class="badge badge-friction">Foundation</span></td>
+              <td>Kotlin <code>FocusPolicyEngine</code> + planned <code>UsageStats</code> / <code>AccessibilityService</code> / local <code>VpnService</code></td>
             </tr>
             <tr>
-              <td><strong>Linux &amp; macOS Native Agents</strong></td>
-              <td><span class="badge badge-friction">Phase 5</span></td>
-              <td><code>/etc/hosts</code> + systemd/LaunchDaemon + window monitor</td>
+              <td><strong>Linux &amp; macOS Native Daemons</strong></td>
+              <td><span class="badge badge-allow">Service Configs Ready</span></td>
+              <td>Rust <code>aperto-daemon</code> + <code>systemd</code> unit &amp; <code>LaunchDaemon</code> plist</td>
             </tr>
             <tr>
               <td><strong>iOS</strong></td>
