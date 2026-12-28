@@ -12,7 +12,7 @@
 | P1 | T-008 | Create marketing assets, New Year 2027 campaign, outreach CSV | done | No fabricated contacts/stats |
 | P1 | T-009 | Install Rust toolchain on ARM64 host & build `crates/aperto-daemon` | done | Daemon implemented; native ARM64 `link.exe` component needed for local link |
 | P2 | T-010 | Windows native enforcement daemon (hosts file + process policy + IPC) | done | `crates/aperto-daemon` complete with dry-run & real modes |
-| P2 | T-011 | Release packaging workflow (Windows ARM64/x64, Linux, macOS, extension zip) | pending | Next task |
-| P2 | T-012 | Android Kotlin client (UsageStats + Accessibility + VpnService) | pending | Phase 4 |
-| P2 | T-013 | Linux systemd & macOS LaunchDaemon native service configs | pending | Phase 5 |
-| P3 | T-014 | iOS Screen Time (FamilyControls/ManagedSettings) | pending | Phase 6 |
+| P2 | T-011 | Release automation workflow (Windows ARM64/x64, Linux, macOS, extension zip) | done | Verified run `52325081074` + live ARM64 E2E |
+| P2 | T-012 | Android Kotlin client (UsageStats + Accessibility + VpnService) | done | `FocusPolicyEngine.kt`, `ApertoVpnService.kt`, manifest, unit tests |
+| P2 | T-013 | Linux systemd & macOS LaunchDaemon native service configs | done | `packaging/linux/` & `packaging/macos/` |
+| P3 | T-014 | iOS Screen Time foundation (Swift core + honest README) | done | Entitlement-gated `FamilyControls` documented |

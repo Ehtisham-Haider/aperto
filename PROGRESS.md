@@ -18,8 +18,11 @@
 - [x] `crates/aperto-daemon`: Native OS enforcement daemon (hosts-file manager with backup/restore, process scanner, HTTP/JSON IPC server)
 - [x] Rust toolchain installed on Windows 11 ARM64 host (`rustc 1.101.0`)
 
-## Phase 3 — Packaging, Cross-Platform & Launch
-- [ ] Release automation workflow (Windows ARM64/x64, Linux, macOS, MV3 ZIP)
-- [ ] Native Android Kotlin client
-- [ ] Linux systemd & macOS LaunchDaemon configs
-- [ ] Verify send-as alias `contact@ehtishamhaider.dev` before sending any creator outreach
+## Phase 3 — Packaging, Cross-Platform & Live Verification
+- [x] Release automation workflow (Windows ARM64/x64, Linux x64, macOS ARM64, MV3 ZIP) — run `52325081074` GREEN
+- [x] Live E2E verification of native `aperto-daemon-windows-arm64.exe` on physical Windows 11 ARM64 host
+- [x] Native Android foundation (`AndroidManifest.xml`, `FocusPolicyEngine.kt`, `ApertoVpnService.kt`, unit tests)
+- [x] Native iOS foundation (`FocusPolicy.swift`, honest capability README)
+- [x] Linux `systemd` unit, macOS `LaunchDaemon` plist, Windows Scheduled Task script
+- [x] Installation guide (`docs/INSTALL.md`), threat model (`docs/SECURITY_AND_THREAT_MODEL.md`), `CHANGELOG.md` v0.2.0
+- [ ] External blockers: code-signing certs, Apple `FamilyControls` entitlement, verify send-as alias `contact@ehtishamhaider.dev` before sending any creator outreach
