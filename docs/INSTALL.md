@@ -1,4 +1,4 @@
-# Installing & Running Aperto (v0.6.0)
+# Installing & Running Aperto (v0.9.0)
 
 ## 1. Prebuilt Binaries (Recommended)
 Download the latest release from [GitHub Releases](https://github.com/Ehtisham-Haider/aperto/releases/latest):
