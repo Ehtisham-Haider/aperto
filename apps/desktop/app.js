@@ -1,7 +1,16 @@
 const STORAGE_KEY = 'aperto_desktop_state_v1';
 const DAEMON_BASE = 'http://127.0.0.1:47321/api/v1';
 
-let daemonStatus = { connected: false, os: null, arch: null, version: null, hostsFilePath: null, lastScan: null, hostsPreview: null, analytics: null };
+let daemonStatus = { connected: false, os: null, arch: null, version: null, autoEnforceIntervalSecs: null, hostsFilePath: null, lastScan: null, hostsPreview: null, analytics: null };
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
 
 async function daemonFetch(path, options = {}) {
   const controller = new AbortController();
@@ -30,6 +39,7 @@ async function probeDaemon() {
       os: health.data.os,
       arch: health.data.arch,
       version: health.data.version,
+      autoEnforceIntervalSecs: health.data.autoEnforceIntervalSecs ?? null,
       hostsFilePath: health.data.hostsFilePath,
     };
     const cfg = await daemonFetch('/config');
@@ -217,7 +227,7 @@ function renderDashboard() {
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-danger'}">
-          ${daemonStatus.connected ? `● Live Daemon (${daemonStatus.os}/${daemonStatus.arch})` : '○ Standalone Preview (Daemon Offline)'}
+          ${daemonStatus.connected ? `● Live Daemon (${escapeHtml(daemonStatus.os)}/${escapeHtml(daemonStatus.arch)})${daemonStatus.autoEnforceIntervalSecs ? ` • Auto ${Number(daemonStatus.autoEnforceIntervalSecs)}s` : ''}` : '○ Standalone Preview (Daemon Offline)'}
         </span>
         <span class="pill ${state.commitment.active ? 'pill-amber' : 'pill-teal'}">
           ${state.commitment.active ? '🔒 Commitment Lock • Active' : 'Open Policy Mode'}
@@ -257,14 +267,32 @@ function renderDashboard() {
           const p = g.milestones.length ? Math.round((done / g.milestones.length) * 100) : 0;
           return `<div style="margin-bottom:14px;">
             <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:600;">
-              <span>${g.title}</span><span style="color:#0D9488;">${p}%</span>
+              <span>${escapeHtml(g.title)}</span><span style="color:#0D9488;">${p}%</span>
             </div>
             <div class="bar-track"><div class="bar-fill" style="width:${p}%"></div></div>
-            <div style="font-size:12px;color:#64748B;">${g.horizon} • ${done}/${g.milestones.length} milestones</div>
+            <div style="font-size:12px;color:#64748B;">${escapeHtml(g.horizon)} • ${done}/${g.milestones.length} milestones</div>
           </div>`;
         }).join('')}
       </div>
     </div>
+    ${daemonStatus.analytics ? `
+    <div class="card" style="margin-top:16px;">
+      <h2>Local Focus Analytics Breakdown</h2>
+      <div class="grid-2" style="margin-top:8px;">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:8px;">By Platform</div>
+          ${Object.entries(daemonStatus.analytics.blockedByPlatform ?? {}).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+            `<div class="row"><span>${escapeHtml(k)}</span><span class="pill pill-amber">${Number(v)}</span></div>`
+          ).join('') || '<div style="font-size:12px;color:#64748B;">No platform blocks recorded yet.</div>'}
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:8px;">Top Blocked Domains</div>
+          ${Object.entries(daemonStatus.analytics.blockedByDomain ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) =>
+            `<div class="row"><span>${escapeHtml(k)}</span><span class="pill pill-danger">${Number(v)}</span></div>`
+          ).join('') || '<div style="font-size:12px;color:#64748B;">No domain blocks recorded yet.</div>'}
+        </div>
+      </div>
+    </div>` : ''}
   `;
 }
 
@@ -365,8 +393,8 @@ function renderWebsites() {
           <button class="btn btn-primary" id="applyHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Apply Hosts</button>
           <button class="btn" id="restoreHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Restore Hosts</button>
         </div>
-        ${daemonStatus.lastScan ? `<div style="margin-top:10px;font-size:12px;color:#475569;">${daemonStatus.lastScan}</div>` : ''}
-        ${daemonStatus.hostsPreview ? `<pre style="margin-top:10px;padding:10px;background:#0F172A;color:#E2E8F0;border-radius:8px;font-size:11px;overflow:auto;max-height:180px;">${daemonStatus.hostsPreview.replace(/</g, '&lt;')}</pre>` : ''}
+        ${daemonStatus.lastScan ? `<div style="margin-top:10px;font-size:12px;color:#475569;">${escapeHtml(daemonStatus.lastScan)}</div>` : ''}
+        ${daemonStatus.hostsPreview ? `<pre style="margin-top:10px;padding:10px;background:#0F172A;color:#E2E8F0;border-radius:8px;font-size:11px;overflow:auto;max-height:180px;">${escapeHtml(daemonStatus.hostsPreview)}</pre>` : ''}
       </div>
     </div>
   `;

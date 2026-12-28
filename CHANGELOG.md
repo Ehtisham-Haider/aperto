@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0] — 2026-12-28
+### Added
+- **Local Focus Analytics Breakdown Card**: Desktop Dashboard now renders live per-platform and top blocked-domain breakdowns from `GET /api/v1/analytics`.
+- **Auto-Enforce Health Metadata**: `GET /api/v1/health` now exposes `autoEnforceIntervalSecs`, surfaced directly in the desktop status badge when active.
+
+### Security
+- **Desktop XSS Hardening**: Added `escapeHtml()` helper in `apps/desktop/app.js` and escaped dynamic goal, daemon status, scan output, hosts preview, and analytics values interpolated into HTML.
+
 ## [0.4.0] — 2026-12-28
 ### Added
 - **Daemon Auto-Enforcement Loop**: Added opt-in `--auto-enforce-secs <N>` flag (minimum 5s) to `aperto-daemon serve` for continuous background scanning and enforcement of blocked applications.
