@@ -1,4 +1,5 @@
 mod hosts;
+mod media;
 mod process;
 
 use std::env;
@@ -466,6 +467,43 @@ fn handle_request(
                 Err(e) => send_json(
                     &mut stream,
                     "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                ),
+            }
+        }
+        ("POST", "/api/v1/media/scan") => {
+            #[derive(Deserialize)]
+            struct MediaReq {
+                path: String,
+                extensions: Option<Vec<String>>,
+                #[serde(default = "default_depth")]
+                max_depth: usize,
+            }
+            fn default_depth() -> usize { 3 }
+            let req: MediaReq = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({ "ok": false, "error": format!("Invalid request JSON: {e}") }).to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
+            };
+            let target = PathBuf::from(req.path.trim());
+            match media::scan_media_dir(&target, req.extensions.as_deref(), req.max_depth, 1000) {
+                Ok(report) => send_json(
+                    &mut stream,
+                    "200 OK",
+                    &serde_json::json!({ "ok": true, "report": report }).to_string(),
+                    origin_ref,
+                ),
+                Err(e) => send_json(
+                    &mut stream,
+                    "400 Bad Request",
                     &serde_json::json!({ "ok": false, "error": e }).to_string(),
                     origin_ref,
                 ),

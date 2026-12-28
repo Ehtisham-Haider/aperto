@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0] — 2026-12-28
+### Added
+- **Android Policy CI Job**: Added `android-policy-tests` workflow job compiling and running `FocusPolicyEngine.kt` and `FocusPolicyEngineTest.kt` on every push and PR via Kotlin 2.0.21 + JUnit 4.
+- **Local Media Distraction Scanner Foundation**: Added read-only `crates/aperto-daemon/src/media.rs` module and `POST /api/v1/media/scan` IPC endpoint (bounded depth/file limits, extension allowlist, zero content reads) with unit tests.
+
 ## [0.6.0] — 2026-12-28
 ### Added
 - **Local Config Export/Import**: Added `GET /api/v1/config/export` daemon endpoint and desktop **Export / Import Policy JSON** controls in **Devices & Privacy**. Imports are verified against active Commitment Locks when connected to `aperto-daemon`.
