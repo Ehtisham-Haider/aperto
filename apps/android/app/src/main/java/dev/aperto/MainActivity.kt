@@ -45,7 +45,18 @@ fun ApertoApp(store: PolicyStore) {
     val context = LocalContext.current
     var state by remember { mutableStateOf(store.load()) }
     var vpnActive by remember { mutableStateOf(ApertoVpnService.isRunning) }
+    var blockedDnsCount by remember { mutableLongStateOf(ApertoVpnService.blockedDnsCount) }
+    var allowedDnsCount by remember { mutableLongStateOf(ApertoVpnService.allowedDnsCount) }
     var tab by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(tab) {
+        while (true) {
+            vpnActive = ApertoVpnService.isRunning
+            blockedDnsCount = ApertoVpnService.blockedDnsCount
+            allowedDnsCount = ApertoVpnService.allowedDnsCount
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
 
     fun update(next: AndroidAppState) {
         state = next
@@ -110,7 +121,7 @@ fun ApertoApp(store: PolicyStore) {
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
             when (tab) {
-                0 -> DashboardScreen(state, vpnActive, ::toggleVpn) { mins ->
+                0 -> DashboardScreen(state, vpnActive, blockedDnsCount, allowedDnsCount, ::toggleVpn) { mins ->
                     update(state.copy(usedAllowanceMinutes = state.usedAllowanceMinutes + mins))
                 }
                 1 -> GoalsScreen(state) { goals -> update(state.copy(goals = goals)) }
@@ -150,6 +161,8 @@ private fun OnboardingScreen(onStart: () -> Unit) {
 private fun DashboardScreen(
     state: AndroidAppState,
     vpnActive: Boolean,
+    blockedDnsCount: Long,
+    allowedDnsCount: Long,
     onToggleVpn: (Boolean) -> Unit,
     onConsumeAllowance: (Int) -> Unit
 ) {
@@ -159,6 +172,12 @@ private fun DashboardScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Local VPN Focus Shield", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(if (vpnActive) "Active — filtering blocked domains on-device." else "Inactive — tap to grant VPN permission and activate.")
+                if (vpnActive) {
+                    Text(
+                        "DNS Queries: $blockedDnsCount blocked • $allowedDnsCount allowed",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 Button(
                     onClick = { onToggleVpn(!vpnActive) },
                     enabled = !vpnActive || !state.commitmentLocked

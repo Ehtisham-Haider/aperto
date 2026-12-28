@@ -23,9 +23,9 @@ data class AndroidPolicyConfig(
 object FocusPolicyEngine {
     fun evaluateDomain(hostname: String, config: AndroidPolicyConfig): FilterDecision {
         if (!config.enabled) return FilterDecision.ALLOW
-        val host = hostname.trim().lowercase().removePrefix("www.")
+        val host = hostname.trim().lowercase().removeSuffix(".").removePrefix("www.")
         val matched = config.blockedDomains.any { d ->
-            val clean = d.trim().lowercase().removePrefix("www.")
+            val clean = d.trim().lowercase().removeSuffix(".").removePrefix("www.")
             host == clean || host.endsWith(".$clean")
         }
         return if (matched) FilterDecision.BLOCK else FilterDecision.ALLOW
