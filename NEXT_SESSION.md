@@ -1,11 +1,9 @@
 # Next Session Resume Checkpoint
 
-## Exact Next Actions
-1. Review `PROJECT_STATE.md`, `TASKS.md`, `docs/FEATURE_AUDIT.md`, and `gh pr list`.
-2. Merge PR #2 (`feature/extension-daemon-ui-and-dom-tests`) once CI is green.
-3. Continue Priority 2–5 items:
-   - Install MSVC ARM64 Build Tools component on host so `aperto-daemon.exe` links natively for ARM64 (`aarch64-pc-windows-msvc`).
-   - Add Windows ARM64 cross-compile / native runner job to `.github/workflows/release.yml`.
-   - Load `apps/extension/dist` in Chrome/Edge and verify against live YouTube/Instagram pages.
-   - Add unit tests for `apps/android/app/src/main/java/dev/aperto/FocusPolicyEngine.kt` and complete Gradle scaffolding.
-   - Verify send-as alias `contact@ehtishamhaider.dev` before sending any personalized creator outreach emails.
+## Exact Next Actions (Phase 4+ / Public Release)
+1. Tag `v0.2.0` (`git tag v0.2.0 && git push origin v0.2.0`) to trigger automated release artifacts.
+2. Add code-signing secrets for Windows Authenticode & macOS notarization when available.
+3. Optional local dev convenience: install MSVC C++ ARM64 Build Tools component in Visual Studio Installer so `cargo test` links locally on Windows 11 ARM64 without needing CI.
+4. Load `apps/extension/dist` in Chrome/Edge against live YouTube/Instagram sessions for manual visual QA.
+5. Complete Gradle wrapper setup & Play Store packaging for `apps/android` and request Apple `FamilyControls` entitlement for `apps/ios`.
+6. Verify send-as alias `contact@ehtishamhaider.dev` before running any creator outreach campaign.
