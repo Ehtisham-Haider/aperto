@@ -79,20 +79,67 @@ struct ConsumeRequest {
     minutes: u32,
 }
 
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut data = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_length: usize = 0;
+
+    loop {
+        let n = match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return None,
+        };
+        data.extend_from_slice(&chunk[..n]);
+
+        if header_end.is_none() {
+            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = pos + 4;
+                header_end = Some(end);
+                let header_str = String::from_utf8_lossy(&data[..pos]);
+                for line in header_str.lines() {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(val) = lower.strip_prefix("content-length:") {
+                        content_length = val.trim().parse::<usize>().unwrap_or(0).min(1024 * 1024);
+                    }
+                    if lower.starts_with("expect:") && lower.contains("100-continue") {
+                        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                        let _ = stream.flush();
+                    }
+                }
+            }
+        }
+
+        if let Some(end) = header_end {
+            if data.len() >= end + content_length {
+                break;
+            }
+        }
+
+        if data.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+    }
+
+    let end = header_end?;
+    let header_block = String::from_utf8_lossy(&data[..end - 4]).to_string();
+    let body_end = (end + content_length).min(data.len());
+    let body = String::from_utf8_lossy(&data[end..body_end]).trim().to_string();
+    Some((header_block, body))
+}
+
 fn handle_request(
     mut stream: TcpStream,
     state: Arc<Mutex<ApertoConfig>>,
     config_path: PathBuf,
 ) {
-    let mut buf = vec![0u8; 65536];
-    let n = match stream.read(&mut buf) {
-        Ok(0) | Err(_) => return,
-        Ok(n) => n,
+    let (header_block, body) = match read_http_request(&mut stream) {
+        Some(parsed) => parsed,
+        None => return,
     };
-    let raw = String::from_utf8_lossy(&buf[..n]);
-    let mut parts = raw.splitn(2, "\r\n\r\n");
-    let header_block = parts.next().unwrap_or("");
-    let body = parts.next().unwrap_or("").trim();
+    let body = body.as_str();
 
     let mut header_lines = header_block.lines();
     let req_line = header_lines.next().unwrap_or("");
