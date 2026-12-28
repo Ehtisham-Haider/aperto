@@ -13,4 +13,4 @@
 4. **iOS Entitlement:** Submit Apple's `FamilyControls` entitlement request, attach an Xcode project, and validate on a physical iPhone/iPad.
 5. **Clean-Environment Install Testing:** Test Windows ARM64/x64 installers, upgrades, rollback from `.bak`, and safe uninstall on clean VMs/devices.
 6. **Optional E2EE Sync Relay:** Deploy opt-in self-hostable sync server preserving local Commitment Lock rules.
-7. **Desktop App Rules & Goal Management Depth:** Expose dedicated goal/milestone/task delete & app-rule management controls in `apps/desktop` (currently uses daemon config cache + add/toggle) and verify end-to-end with a live `aperto-desktop` + `aperto-daemon` session.
+7. **Desktop Live Daemon Verification & Allowlist Depth:** Goals/milestones/tasks CRUD and structured `appRules` management are now implemented and unit-tested (`apps/desktop/tests/desktop.test.mjs`, 4/4). Next desktop step: verify end-to-end with a live `aperto-desktop` + `aperto-daemon` session (including Commitment Lock 403 rejection on app-rule removal/weakening) and add YouTube/Instagram allowlist/blocklist channel editing in the Social Filters view.
