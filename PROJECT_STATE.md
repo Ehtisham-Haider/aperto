@@ -6,7 +6,8 @@
 - **Tagline:** Open to what matters. Closed to the noise.
 - **Repository:** https://github.com/Ehtisham-Haider/aperto
 - **Local Directory:** `D:\Aperto`
-- **Current Release:** **v0.2.0** (`main` at `822f225`)
+- **Current Release:** **v0.3.0** (in progress from published **v0.2.0** baseline)
+- **Latest Published GitHub Release:** [v0.2.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.2.0) (5 verified cross-platform artifacts)
 - **Host Environment:** Windows 11 Pro ARM64 (Build 26300), Node.js v22.23.4, pnpm 11.15.1, Python 3.13.1, JDK 17, Rust 1.101.0 (`rustup`), Git 2.56.1, GitHub CLI 2.108.0 (`Ehtisham-Haider`).
 - **Completed & Verified:**
   - Independent feature & security audit (`docs/FEATURE_AUDIT.md`)

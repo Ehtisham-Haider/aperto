@@ -41,9 +41,43 @@ pub fn strip_aperto_section(existing: &str) -> String {
     joined
 }
 
+pub fn is_valid_block_domain(host: &str) -> bool {
+    let trimmed = host.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    if matches!(
+        trimmed.as_str(),
+        "localhost" | "localhost.localdomain" | "ip6-localhost" | "broadcasthost"
+    ) || trimmed.ends_with(".localhost")
+    {
+        return false;
+    }
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    if !trimmed.contains('.') {
+        return false;
+    }
+    trimmed.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
 pub fn render_hosts_with_blocks(existing: &str, domains: &[String]) -> String {
     let cleaned = strip_aperto_section(existing);
-    if domains.is_empty() {
+    let valid_hosts: Vec<String> = domains
+        .iter()
+        .map(|raw| aperto_core::extract_hostname(raw))
+        .filter(|host| is_valid_block_domain(host))
+        .collect();
+    if valid_hosts.is_empty() {
         return cleaned;
     }
 
@@ -54,11 +88,7 @@ pub fn render_hosts_with_blocks(existing: &str, domains: &[String]) -> String {
     block.push_str(START_MARKER);
     block.push('\n');
 
-    for raw in domains {
-        let host = aperto_core::extract_hostname(raw);
-        if host.is_empty() || host.contains(' ') {
-            continue;
-        }
+    for host in valid_hosts {
         block.push_str(&format!("0.0.0.0 {host}\n"));
         block.push_str(&format!("0.0.0.0 www.{host}\n"));
         block.push_str(&format!(":: {host}\n"));
@@ -137,5 +167,27 @@ mod tests {
         let once = render_hosts_with_blocks("127.0.0.1 localhost\n", &["netflix.com".into()]);
         let twice = render_hosts_with_blocks(&once, &["netflix.com".into()]);
         assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn rejects_localhost_ip_and_injection_domains() {
+        assert!(is_valid_block_domain("tiktok.com"));
+        assert!(!is_valid_block_domain("localhost"));
+        assert!(!is_valid_block_domain("127.0.0.1"));
+        assert!(!is_valid_block_domain("::1"));
+        assert!(!is_valid_block_domain("evil.com\n1.2.3.4 bank.com"));
+        assert!(!is_valid_block_domain("# comment"));
+        let rendered = render_hosts_with_blocks(
+            "127.0.0.1 localhost\n",
+            &[
+                "localhost".into(),
+                "127.0.0.1".into(),
+                "bad.com\n0.0.0.0 github.com".into(),
+                "twitch.tv".into(),
+            ],
+        );
+        assert!(rendered.contains("0.0.0.0 twitch.tv"));
+        assert!(!rendered.contains("0.0.0.0 localhost"));
+        assert!(!rendered.contains("0.0.0.0 github.com"));
     }
 }

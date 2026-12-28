@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.0] — 2026-12-28
+### Added
+- **Automated GitHub Releases with SHA-256 checksums**: `.github/workflows/release.yml` now generates `SHA256SUMS.txt` and automatically publishes/updates the GitHub Release on every `v*` tag push.
+- **Local-only Focus Analytics**: Added `AnalyticsState` to `crates/aperto-core` and new daemon endpoints `GET /api/v1/analytics` and `POST /api/v1/analytics/event` (100% local, zero telemetry).
+- **Daemon Hosts Enforcement IPC**: Added `POST /api/v1/hosts/apply` and `POST /api/v1/hosts/restore` (with `dryRun` support and Commitment Lock enforcement on restore).
+- **CLI Release Signing & Verification**: Added `aperto-daemon sign-release` and `aperto-daemon verify-release` commands for off-device Ed25519 release token workflows.
+- **Extension & Desktop Analytics Sync**: `apps/extension/background.js` reports blocked events to the local daemon (with offline-first fallback); `apps/desktop` displays live blocked-today and total-blocked counts when connected.
+- **Version Alignment**: Synchronized workspace, package, extension manifest, and Cargo versions to `0.3.0`.
+- **Unit Tests**: Added daemon unit tests for strict origin allowlist, `Content-Type` CSRF checks, hosts domain injection rejection, and locked-config tamper resistance.
+
+### Security
+- **Fixed Commitment Lock Overwrite Bypass**: `POST /api/v1/commitment/activate` now rejects overwriting an already active Commitment Lock with `403 Forbidden`.
+- **Hardened Locked Config Enforcement**: `PUT /api/v1/config` now rejects disabling enforcement or removing existing blocked domains/app rules while Commitment Lock is active, and prevents silently resetting analytics history.
+- **Strict Origin & CSRF Protection**: Mutating `POST`/`PUT` daemon endpoints now reject disallowed `Origin` headers (`403 Forbidden`) using exact host-boundary matching and require `Content-Type: application/json` (`415 Unsupported Media Type`) when a body is sent.
+- **Hosts File Injection Protection**: Added `is_valid_block_domain` rejecting `localhost`, IP literals, comments, whitespace, and newline injection in hosts rendering.
+
 ## [0.2.0] — 2026-12-28
 ### Added
 - Independent feature & security audit ([docs/FEATURE_AUDIT.md](docs/FEATURE_AUDIT.md)).
