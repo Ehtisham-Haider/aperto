@@ -333,8 +333,8 @@ function renderTasks() {
       ${state.tasks.map((t) => `
         <label class="row">
           <div>
-            <span style="${t.done ? 'text-decoration:line-through;color:#64748B;' : 'font-weight:500;'}">${t.title}</span>
-            <small>${t.cadence}</small>
+            <span style="${t.done ? 'text-decoration:line-through;color:#64748B;' : 'font-weight:500;'}">${escapeHtml(t.title)}</span>
+            <small>${escapeHtml(t.cadence)}</small>
           </div>
           <input class="toggle" type="checkbox" data-task="${t.id}" ${t.done ? 'checked' : ''} />
         </label>
@@ -451,7 +451,7 @@ function renderCommitment() {
       </div>
       <div class="card">
         <h2>Audit Log</h2>
-        ${state.commitment.auditLog.map((e) => `<div class="audit-item">${e}</div>`).join('')}
+        ${state.commitment.auditLog.map((e) => `<div class="audit-item">${escapeHtml(e)}</div>`).join('')}
       </div>
     </div>
   `;
@@ -462,9 +462,18 @@ function renderPrivacy() {
     <div class="topbar"><div><h1>Devices &amp; Privacy</h1><p>Local-first by default. No browsing history leaves this device.</p></div></div>
     <div class="card">
       <div class="row"><span>Local Storage</span><span class="pill pill-teal">Enabled (Zero Telemetry)</span></div>
-      <div class="row"><span>Cloud Sync</span><span class="pill pill-amber">Optional (Phase 7)</span></div>
+      <div class="row"><span>Native OS Enforcement Daemon</span><span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-amber'}">${daemonStatus.connected ? `Connected (${escapeHtml(daemonStatus.os)}/${escapeHtml(daemonStatus.arch)} v${escapeHtml(daemonStatus.version)})` : 'Offline — Run aperto-daemon serve'}</span></div>
+      <div class="row"><span>Cloud Sync</span><span class="pill pill-amber">Optional (Planned)</span></div>
       <div class="row"><span>External AI Classification</span><span class="pill pill-danger">Disabled by Default</span></div>
-      <div class="row"><span>Native OS Enforcement Daemon</span><span class="pill pill-amber">Planned (Tauri 2 + Rust)</span></div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <h2>Local Policy Backup</h2>
+      <p style="font-size:13px;color:#475569;margin-top:0;">Export or restore your local Aperto configuration as JSON. Active Commitment Locks cannot be bypassed by importing a weaker config.</p>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;">
+        <button class="btn btn-teal" id="exportConfigBtn">Export Policy JSON</button>
+        <label class="btn" style="cursor:pointer;">Import Policy JSON<input type="file" id="importConfigInput" accept="application/json,.json" style="display:none;" /></label>
+        <span id="backupStatus" style="font-size:12px;color:#475569;"></span>
+      </div>
     </div>
   `;
 }
@@ -626,6 +635,54 @@ function bindEvents() {
       state.commitment.auditLog.unshift(`${stamp} — Commitment reactivated`);
     }
     save(); render();
+  });
+  document.getElementById('exportConfigBtn')?.addEventListener('click', async () => {
+    const status = document.getElementById('backupStatus');
+    let content = JSON.stringify(state, null, 2);
+    if (daemonStatus.connected) {
+      const res = await daemonFetch('/config/export');
+      if (res.ok && res.data) content = JSON.stringify(res.data, null, 2);
+    }
+    const blob = new Blob([content], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'aperto-config.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    if (status) status.textContent = 'Exported aperto-config.json locally.';
+  });
+  document.getElementById('importConfigInput')?.addEventListener('change', async (e) => {
+    const status = document.getElementById('backupStatus');
+    const file = e.target?.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (daemonStatus.connected) {
+        const res = await daemonFetch('/config', { method: 'PUT', body: JSON.stringify(parsed) });
+        if (!res.ok) {
+          if (status) {
+            status.textContent = res.data?.error ?? 'Import rejected by aperto-daemon.';
+            status.style.color = '#DC2626';
+          }
+          return;
+        }
+        await probeDaemon();
+        if (status) {
+          status.textContent = 'Config imported and verified by aperto-daemon.';
+          status.style.color = '#0D9488';
+        }
+      } else {
+        state = { ...DEFAULT_STATE, ...parsed };
+        save(); render();
+      }
+    } catch {
+      if (status) {
+        status.textContent = 'Invalid JSON config file.';
+        status.style.color = '#DC2626';
+      }
+    }
   });
 }
 
