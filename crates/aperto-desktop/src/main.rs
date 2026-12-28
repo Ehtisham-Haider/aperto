@@ -238,7 +238,8 @@ fn handle_ui_request(mut stream: TcpStream) {
 
 fn bind_ui_listener(preferred_port: u16) -> Result<(TcpListener, u16), String> {
     if let Ok(l) = TcpListener::bind(format!("127.0.0.1:{preferred_port}")) {
-        return Ok((l, preferred_port));
+        let port = l.local_addr().map_err(|e| e.to_string())?.port();
+        return Ok((l, port));
     }
     let l = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Failed to bind local UI server: {e}"))?;
