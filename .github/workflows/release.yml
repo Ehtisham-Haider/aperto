@@ -17,6 +17,10 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact: aperto-daemon-windows-x64.exe
             bin: target/x86_64-pc-windows-msvc/release/aperto-daemon.exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            artifact: aperto-daemon-windows-arm64.exe
+            bin: target/aarch64-pc-windows-msvc/release/aperto-daemon.exe
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact: aperto-daemon-linux-x64
