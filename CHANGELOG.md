@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.0] — 2026-12-28
+### Added
+- **Desktop Local Media Scanner UI**: Wired `POST /api/v1/media/scan` into **Websites & Apps** as a read-only folder scanner displaying file count, total size (MB), and escaped matching entries.
+- **iOS Swift Policy CI Job**: Added `ios-policy-tests` workflow job on `macos-latest` compiling and testing `apps/ios/ApertoCore/FocusPolicy.swift` on every push and PR (completing full cross-platform test parity across Node/TS, Rust Ubuntu, Rust Windows, Android Kotlin, and iOS Swift).
+
 ## [0.7.0] — 2026-12-28
 ### Added
 - **Android Policy CI Job**: Added `android-policy-tests` workflow job compiling and running `FocusPolicyEngine.kt` and `FocusPolicyEngineTest.kt` on every push and PR via Kotlin 2.0.21 + JUnit 4.
