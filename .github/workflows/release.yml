@@ -1,0 +1,66 @@
+name: Aperto Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-daemon:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: aperto-daemon-windows-x64.exe
+            bin: target/x86_64-pc-windows-msvc/release/aperto-daemon.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: aperto-daemon-linux-x64
+            bin: target/x86_64-unknown-linux-gnu/release/aperto-daemon
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: aperto-daemon-macos-arm64
+            bin: target/aarch64-apple-darwin/release/aperto-daemon
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --package aperto-daemon --target ${{ matrix.target }}
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "${{ matrix.bin }}" "dist/${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+
+  build-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @aperto/extension build
+      - name: Package MV3 extension ZIP
+        run: |
+          mkdir -p dist
+          cd apps/extension/dist
+          zip -r ../../../dist/aperto-extension-mv3.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aperto-extension-mv3
+          path: dist/aperto-extension-mv3.zip

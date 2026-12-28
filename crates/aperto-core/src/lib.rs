@@ -17,7 +17,7 @@ pub use types::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{TimeZone, Utc};
 
     #[test]
     fn youtube_blocks_shorts_and_allows_tutorials() {

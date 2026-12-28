@@ -333,7 +333,15 @@ function renderCommitment() {
         <div class="row"><span>Ends</span><strong>${state.commitment.endsAt}</strong></div>
         <div class="row"><span>Trusted Contact</span><strong>${state.commitment.trustedContact}</strong></div>
         <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;">
-          <button class="btn btn-teal" id="requestReleaseBtn">${state.commitment.active ? 'Request Trusted Release Token' : 'Reactivate Commitment'}</button>
+          <button class="btn btn-teal" id="requestReleaseBtn">${state.commitment.active ? 'Log Release Request' : 'Reactivate Commitment'}</button>
+        </div>
+        <div style="margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px;">
+          <label style="display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:6px;">Apply Ed25519 Signed Release Token (JSON)</label>
+          <textarea id="releaseTokenInput" rows="4" placeholder='{"payload":{...},"signatureHex":"..."}' style="width:100%;font-family:var(--mono);font-size:11px;padding:8px;border:1px solid #CBD5E1;border-radius:8px;box-sizing:border-box;"></textarea>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:8px;">
+            <button class="btn btn-primary" id="submitReleaseTokenBtn" ${daemonStatus.connected ? '' : 'disabled'}>Verify &amp; Apply via Daemon</button>
+            <span id="releaseTokenStatus" style="font-size:12px;color:#475569;">${daemonStatus.connected ? '' : 'Start aperto-daemon to verify cryptographic release tokens.'}</span>
+          </div>
         </div>
       </div>
       <div class="card">
@@ -452,6 +460,37 @@ function bindEvents() {
       daemonStatus.hostsPreview = res.data?.error ?? 'Unable to preview hosts file.';
     }
     render();
+  });
+  document.getElementById('submitReleaseTokenBtn')?.addEventListener('click', async () => {
+    const input = document.getElementById('releaseTokenInput');
+    const status = document.getElementById('releaseTokenStatus');
+    if (!input || !status) return;
+    let token;
+    try {
+      token = JSON.parse(input.value);
+    } catch {
+      status.textContent = 'Invalid JSON format.';
+      status.style.color = '#DC2626';
+      return;
+    }
+    const res = await daemonFetch('/commitment/release', {
+      method: 'POST',
+      body: JSON.stringify(token),
+    });
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    if (res.ok && res.data?.ok) {
+      state.commitment.active = false;
+      state.commitment.auditLog.unshift(`${stamp} — Ed25519 release token verified: ${res.data.message}`);
+      status.textContent = res.data.message;
+      status.style.color = '#0D9488';
+      save(); render();
+    } else {
+      const err = res.data?.error ?? 'Token rejected by aperto-daemon.';
+      state.commitment.auditLog.unshift(`${stamp} — Release token rejected: ${err}`);
+      status.textContent = err;
+      status.style.color = '#DC2626';
+      save();
+    }
   });
   document.getElementById('requestReleaseBtn')?.addEventListener('click', () => {
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
