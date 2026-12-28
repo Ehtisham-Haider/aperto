@@ -1,0 +1,137 @@
+package dev.aperto
+
+/**
+ * Pure Kotlin enforcement policy helpers for Android's UsageStatsManager app monitor
+ * and optional YouTube/Instagram AccessibilityService surface detector.
+ * Zero Android SDK dependencies so all rules are unit-tested on the JVM in CI.
+ */
+data class AccessibilitySurfaceSignal(
+    val packageName: String,
+    val viewIds: Set<String> = emptySet(),
+    val contentDescriptions: Set<String> = emptySet(),
+    val texts: Set<String> = emptySet()
+)
+
+enum class SurfaceBlockReason(val label: String) {
+    NONE(""),
+    YOUTUBE_SHORTS("YouTube Shorts"),
+    INSTAGRAM_REELS("Instagram Reels"),
+    INSTAGRAM_EXPLORE("Instagram Explore")
+}
+
+object AndroidEnforcementPolicy {
+    const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+    const val INSTAGRAM_PACKAGE = "com.instagram.android"
+    const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+    const val DEFAULT_ENFORCEMENT_COOLDOWN_MS = 1500L
+    const val DEFAULT_SNOOZE_DURATION_MS = 5 * 60 * 1000L
+
+    private val YOUTUBE_SHORTS_VIEW_IDS = listOf(
+        "reel_recycler",
+        "reel_player_page_container",
+        "reel_watch_fragment_root",
+        "shorts_player",
+        "reel_player_underlay",
+        "shorts_lockup_player",
+        "reel_progress_bar"
+    )
+
+    private val YOUTUBE_SHORTS_DESCRIPTIONS = listOf(
+        "like this short",
+        "dislike this short",
+        "comment on this short",
+        "share this short"
+    )
+
+    // Intentionally scoped to Reels ("clips_viewer_*"), NOT Stories ("reel_viewer_*") or DMs.
+    private val INSTAGRAM_REELS_VIEW_IDS = listOf(
+        "clips_viewer_view_pager",
+        "clips_video_container",
+        "clips_viewer_root",
+        "clips_viewer_video_layout"
+    )
+
+    private val INSTAGRAM_REELS_DESCRIPTIONS = listOf(
+        "like this reel",
+        "comment on this reel",
+        "share this reel",
+        "double tap to like this reel"
+    )
+
+    // Intentionally avoids bottom nav tab description "search and explore" to prevent false positives.
+    private val INSTAGRAM_EXPLORE_VIEW_IDS = listOf(
+        "explore_grid",
+        "search_and_explore_grid",
+        "discovery_recycler_view",
+        "explore_recyclerview",
+        "explore_action_bar"
+    )
+
+    private val INSTAGRAM_SAFE_DM_VIEW_IDS = listOf(
+        "direct_inbox",
+        "direct_thread",
+        "direct_message",
+        "thread_fragment"
+    )
+
+    fun shouldTriggerAppBlock(
+        foregroundPackage: String?,
+        selfPackage: String,
+        config: AndroidPolicyConfig,
+        snoozedUntilEpochMs: Long = 0L,
+        nowEpochMs: Long = 0L
+    ): Boolean {
+        if (!config.enabled) return false
+        val pkg = foregroundPackage?.trim().orEmpty()
+        if (pkg.isEmpty() || pkg == selfPackage || pkg == SYSTEM_UI_PACKAGE) return false
+        if (snoozedUntilEpochMs > nowEpochMs) return false
+        return FocusPolicyEngine.evaluatePackage(pkg, config) == FilterDecision.BLOCK
+    }
+
+    fun evaluateAccessibilitySurface(
+        signal: AccessibilitySurfaceSignal,
+        config: AndroidPolicyConfig
+    ): SurfaceBlockReason {
+        if (!config.enabled) return SurfaceBlockReason.NONE
+        val pkg = signal.packageName.trim().lowercase()
+        val ids = signal.viewIds.map { it.lowercase() }
+        val descs = signal.contentDescriptions.map { it.lowercase() }
+
+        return when (pkg) {
+            YOUTUBE_PACKAGE -> {
+                if (!config.blockYouTubeShorts) return SurfaceBlockReason.NONE
+                val matchedViewId = ids.any { id -> YOUTUBE_SHORTS_VIEW_IDS.any { marker -> id.contains(marker) } }
+                val matchedDesc = descs.any { desc -> YOUTUBE_SHORTS_DESCRIPTIONS.any { marker -> desc.contains(marker) } }
+                if (matchedViewId || matchedDesc) SurfaceBlockReason.YOUTUBE_SHORTS else SurfaceBlockReason.NONE
+            }
+            INSTAGRAM_PACKAGE -> {
+                // Always keep Instagram Direct Messages open and uninterrupted.
+                val inDirectMessages = ids.any { id -> INSTAGRAM_SAFE_DM_VIEW_IDS.any { marker -> id.contains(marker) } }
+                if (inDirectMessages) return SurfaceBlockReason.NONE
+
+                if (config.blockInstagramReels) {
+                    val matchedReelId = ids.any { id -> INSTAGRAM_REELS_VIEW_IDS.any { marker -> id.contains(marker) } }
+                    val matchedReelDesc = descs.any { desc -> INSTAGRAM_REELS_DESCRIPTIONS.any { marker -> desc.contains(marker) } }
+                    if (matchedReelId || matchedReelDesc) return SurfaceBlockReason.INSTAGRAM_REELS
+                }
+
+                if (config.blockInstagramExplore) {
+                    val matchedExploreId = ids.any { id -> INSTAGRAM_EXPLORE_VIEW_IDS.any { marker -> id.contains(marker) } }
+                    if (matchedExploreId) return SurfaceBlockReason.INSTAGRAM_EXPLORE
+                }
+
+                SurfaceBlockReason.NONE
+            }
+            else -> SurfaceBlockReason.NONE
+        }
+    }
+
+    fun hasCooldownElapsed(
+        lastActionEpochMs: Long,
+        nowEpochMs: Long,
+        cooldownMs: Long = DEFAULT_ENFORCEMENT_COOLDOWN_MS
+    ): Boolean {
+        if (lastActionEpochMs <= 0L || nowEpochMs < lastActionEpochMs) return true
+        return (nowEpochMs - lastActionEpochMs) >= cooldownMs
+    }
+}

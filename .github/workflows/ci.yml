@@ -64,18 +64,20 @@ jobs:
           unzip -q /tmp/kt-deps/kotlin.zip -d /tmp/kt-deps
           curl -sSL -o /tmp/kt-deps/junit.jar https://repo1.maven.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar
           curl -sSL -o /tmp/kt-deps/hamcrest.jar https://repo1.maven.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar
-      - name: Compile and run Android policy and DNS filter tests
+      - name: Compile and run Android policy, DNS filter, and enforcement tests
         run: |
           mkdir -p /tmp/kt-out
           /tmp/kt-deps/kotlinc/bin/kotlinc \
             apps/android/app/src/main/java/dev/aperto/FocusPolicyEngine.kt \
             apps/android/app/src/main/java/dev/aperto/DnsPacketFilter.kt \
+            apps/android/app/src/main/java/dev/aperto/AndroidEnforcementPolicy.kt \
             apps/android/app/src/test/java/dev/aperto/FocusPolicyEngineTest.kt \
             apps/android/app/src/test/java/dev/aperto/DnsPacketFilterTest.kt \
+            apps/android/app/src/test/java/dev/aperto/AndroidEnforcementPolicyTest.kt \
             -cp /tmp/kt-deps/junit.jar:/tmp/kt-deps/hamcrest.jar \
             -d /tmp/kt-out
           java -cp /tmp/kt-out:/tmp/kt-deps/junit.jar:/tmp/kt-deps/hamcrest.jar:/tmp/kt-deps/kotlinc/lib/kotlin-stdlib.jar \
-            org.junit.runner.JUnitCore dev.aperto.FocusPolicyEngineTest dev.aperto.DnsPacketFilterTest
+            org.junit.runner.JUnitCore dev.aperto.FocusPolicyEngineTest dev.aperto.DnsPacketFilterTest dev.aperto.AndroidEnforcementPolicyTest
 
   android-apk-build:
     runs-on: ubuntu-latest

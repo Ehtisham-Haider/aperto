@@ -19,7 +19,7 @@
 ## Phase 4 — Android
 - Kotlin + Jetpack Compose client (implemented; `app-debug.apk` built in CI)
 - Local `VpnService` DNS filter (implemented with `DnsPacketFilter` + TUN loop + unit tests; physical device validation pending)
-- `UsageStatsManager` overlay & optional `AccessibilityService` (Shorts/Reels detection) (pending)
+- `UsageStatsManager` app monitor + `BlockedOverlayActivity` & optional YouTube/Instagram `AccessibilityService` (implemented with `AndroidEnforcementPolicy` + unit tests; physical device validation & Android Ed25519 token verification parity pending)
 
 ## Phase 5 — Linux & macOS
 - Linux: `/etc/hosts` + systemd helper + Wayland/X11 window monitor

@@ -27,7 +27,8 @@
 4. **Android Native App (`apps/android/`)**
    - Full Gradle Kotlin DSL project + Jetpack Compose Material 3 UI (`MainActivity.kt`), persistent `PolicyStore.kt`, foreground `ApertoVpnService.kt` with notification channel & VPN permission flow.
    - Pure Kotlin IPv4/UDP/DNS packet parser & sinkhole builder (`DnsPacketFilter.kt`) wired into `ApertoVpnService`'s TUN loop routing `10.89.0.2/32`: blocks configured domains locally (`0.0.0.0` for A, `::` for AAAA, `NODATA` for other qtypes), forwards allowed queries via `protect()` UDP sockets to active network DNS servers (fallback `1.1.1.1`/`8.8.8.8`), and exposes live blocked/allowed counters on the Dashboard.
-   - Automated `android-policy-tests` (`FocusPolicyEngineTest` + `DnsPacketFilterTest`) and `android-apk-build` CI jobs compiling `app-debug.apk`.
+   - Foreground `UsageStatsManager` app blocker (`AppBlockMonitorService.kt`), full-screen Compose pause screen (`BlockedOverlayActivity.kt`, snooze disabled under Commitment Lock, high-priority notification fallback when overlay permission is absent), and optional YouTube/Instagram-scoped `ApertoAccessibilityService.kt` (`res/xml/accessibility_service_config.xml`) backed by pure Kotlin `AndroidEnforcementPolicy.kt` (explicitly protecting regular YouTube watch pages, Instagram Stories, and DMs).
+   - Automated `android-policy-tests` (`FocusPolicyEngineTest`, `DnsPacketFilterTest`, `AndroidEnforcementPolicyTest`) and `android-apk-build` CI jobs compiling `app-debug.apk`.
 5. **Linux & macOS Packaging (`packaging/linux/`, `packaging/macos/`)**
    - Linux `.deb` package builder (`build-deb.sh`), `aperto.desktop`, `install.sh`, `uninstall.sh`, systemd unit.
    - macOS `.app`/`.dmg` builder (`build-app.sh`), `Info.plist`, `uninstall.sh`, launchd plist.
@@ -41,5 +42,5 @@
 - **Windows Authenticode & macOS Developer ID / notarization certificates** (required for warning-free OS trust).
 - **Apple `com.apple.developer.family-controls` entitlement** (required for native iOS Screen Time shielding and App Store distribution).
 - **Physical mobile device & emulator validation** (no Android emulator/device or iOS device connected in this build environment).
-- **Android `UsageStatsManager` foreground-app blocking overlay & optional `AccessibilityService`** (next Android engineering milestone; DNS sinkhole loop is now implemented and JVM unit-tested in CI, though Private DNS/DoT and browser DoH can bypass UDP port 53).
+- **Android on-device verification & upstream layout sensitivity** (DNS sinkhole loop, `UsageStatsManager` app monitor, `BlockedOverlayActivity`, and optional `AccessibilityService` are implemented and JVM/APK CI-verified; still require physical Android device/emulator validation, and Private DNS/DoT + browser DoH can bypass UDP port 53).
 - **Optional hosted E2EE sync relay** (local-first product works without it).
