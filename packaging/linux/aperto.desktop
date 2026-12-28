@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Aperto
+Comment=Open to what matters. Closed to the noise.
+Exec=/usr/local/bin/aperto-desktop
+Terminal=false
+Type=Application
+Categories=Utility;Productivity;
+StartupNotify=true

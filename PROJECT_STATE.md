@@ -6,23 +6,38 @@
 - **Tagline:** Open to what matters. Closed to the noise.
 - **Repository:** https://github.com/Ehtisham-Haider/aperto
 - **Local Directory:** `D:\Aperto`
-- **Current Release:** **v0.9.0** (pre-1.0 milestone, full 5-platform CI parity)
-- **Published GitHub Releases:**
-  - [v0.2.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.2.0) — 5 cross-platform artifacts (run `52325081074`)
-  - [v0.3.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.3.0) — Security hardening, analytics IPC, hosts IPC, automated releases + `SHA256SUMS.txt`
-  - [v0.4.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.4.0) — Auto-enforce loop, per-platform analytics, schedule sync, mobile URL parity
-  - [v0.5.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.5.0) — Desktop XSS hardening, analytics breakdown UI, `autoEnforceIntervalSecs` health metadata
-  - [v0.6.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.6.0) — Local config export/import, domain validation, privacy status accuracy, **live ARM64 E2E verified**
-  - [v0.7.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.7.0) — Android Kotlin CI job (JUnit 4), read-only local media scanner IPC (`POST /api/v1/media/scan`)
-  - [v0.8.0](https://github.com/Ehtisham-Haider/aperto/releases/tag/v0.8.0) — Desktop Local Media Scanner UI, iOS Swift CI job (`macos-latest`)
-  - `v0.9.0` — Pre-1.0 documentation, roadmap, and task state synchronization
-- **Automated CI Matrix (5 Platforms):**
-  - `node-workspace` (TypeScript core + MV3 extension + Desktop + Web)
-  - `rust-workspace (ubuntu-latest)` & `rust-workspace (windows-latest)`
-  - `android-policy-tests` (Kotlin 2.0.21 + JUnit 4)
-  - `ios-policy-tests` (Swift on `macos-latest`)
-- **External Blockers for `v1.0.0` Public Launch:**
-  - Windows Authenticode & macOS notarization code-signing certificates for signed NSIS/MSI/DMG installers
-  - Apple `FamilyControls` / `ManagedSettings` entitlement for native iOS system shields
-  - Optional hosted backend for opt-in end-to-end encrypted cross-device sync
-  - Verifying `contact@ehtishamhaider.dev` send-as alias before any creator outreach
+- **Latest Tag:** `v0.9.0` (no artificial version bump performed during production-readiness transformation)
+- **Production Readiness Audit:** [`docs/PRODUCTION_READINESS_AUDIT.md`](docs/PRODUCTION_READINESS_AUDIT.md)
+- **Security Audit Report:** [`docs/SECURITY_AUDIT_REPORT.md`](docs/SECURITY_AUDIT_REPORT.md)
+
+## Implemented & Verified Deliverables
+
+1. **Core Engine & Daemon (`packages/core`, `crates/aperto-core`, `crates/aperto-daemon`)**
+   - Selective YouTube/Instagram filtering, website categorization, offline scheduler & daily recreation allowance, Ed25519 Commitment Lock with single-use replay-protected release tokens.
+   - Hardened `is_weakening_locked_config()` preventing disabling YouTube/Instagram flags, increasing daily allowance, or resetting used minutes while locked.
+   - Safe `aperto-daemon uninstall [--restore-hosts] [--purge-config] [--dry-run]` respecting active Commitment Locks.
+2. **Native Desktop Application Shell (`crates/aperto-desktop`)**
+   - Zero-dependency Rust executable embedding `apps/desktop/{index.html,styles.css,app.js}`.
+   - Auto-starts/supervises `aperto-daemon`, serves UI over loopback (`127.0.0.1:47322`), opens native frameless app window (`--app=`) with isolated profile.
+   - Clean first-run state (no fabricated active Commitment Lock or streak).
+3. **Windows Packaging (`packaging/windows/`)**
+   - NSIS installer (`aperto.nsi`) generating `Aperto-Setup-windows-x64.exe` and `Aperto-Setup-windows-arm64.exe`.
+   - `install.ps1` / `uninstall.ps1` with upgrade backup (`Aperto.bak`), Start Menu/Desktop shortcuts, Scheduled Task auto-start, and Commitment-Lock-aware uninstall.
+4. **Android Native App (`apps/android/`)**
+   - Full Gradle Kotlin DSL project + Jetpack Compose Material 3 UI (`MainActivity.kt`), persistent `PolicyStore.kt`, foreground `ApertoVpnService.kt` with notification channel & VPN permission flow.
+   - Automated `android-apk-build` CI job compiling `app-debug.apk`.
+5. **Linux & macOS Packaging (`packaging/linux/`, `packaging/macos/`)**
+   - Linux `.deb` package builder (`build-deb.sh`), `aperto.desktop`, `install.sh`, `uninstall.sh`, systemd unit.
+   - macOS `.app`/`.dmg` builder (`build-app.sh`), `Info.plist`, `uninstall.sh`, launchd plist.
+6. **iOS SwiftUI App Foundation (`apps/ios/`)**
+   - SwiftUI app (`ApertoApp.swift`, `ContentView.swift`, `ScreenTimeManager.swift` with `#if canImport(FamilyControls)` guards) and honest `ENTITLEMENTS.md`.
+7. **Automated E2E Journey Test (`tests/e2e/user-journey.mjs`)**
+   - Runs 9 end-to-end checks against a live `aperto-daemon` binary on both Ubuntu and Windows in CI.
+
+## External Blockers (Honest Remaining Items)
+
+- **Windows Authenticode & macOS Developer ID / notarization certificates** (required for warning-free OS trust).
+- **Apple `com.apple.developer.family-controls` entitlement** (required for native iOS Screen Time shielding and App Store distribution).
+- **Physical mobile device & emulator validation** (no Android emulator/device or iOS device connected in this build environment).
+- **Android full TUN DNS packet sinkhole loop & `UsageStatsManager` overlay** (next Android engineering milestone).
+- **Optional hosted E2EE sync relay** (local-first product works without it).
