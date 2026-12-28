@@ -67,7 +67,7 @@ jobs:
             $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
           }
           $ver = "${{ github.ref_name }}".TrimStart('v')
-          if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "0.9.0" }
+          if ($ver -notmatch '^\d') { $ver = "0.9.0" }
           makensis "/DARCH=${{ matrix.arch }}" "/DVERSION=$ver" "/DSTAGE_DIR=$stage" packaging/windows/aperto.nsi
           Move-Item "packaging/windows/Aperto-Setup-windows-${{ matrix.arch }}.exe" "dist/" -Force
       - name: Build Linux .deb package
@@ -76,7 +76,10 @@ jobs:
         run: |
           ver="${{ github.ref_name }}"
           ver="${ver#v}"
-          [ -z "$ver" ] && ver="0.9.0"
+          case "$ver" in
+            [0-9]*) ;;
+            *) ver="0.9.0" ;;
+          esac
           mkdir -p linux-stage
           cp "${{ matrix.bin }}" linux-stage/aperto-daemon
           cp "${{ matrix.desktop_bin }}" linux-stage/aperto-desktop
@@ -87,7 +90,10 @@ jobs:
         run: |
           ver="${{ github.ref_name }}"
           ver="${ver#v}"
-          [ -z "$ver" ] && ver="0.9.0"
+          case "$ver" in
+            [0-9]*) ;;
+            *) ver="0.9.0" ;;
+          esac
           mkdir -p mac-stage
           cp "${{ matrix.bin }}" mac-stage/aperto-daemon
           cp "${{ matrix.desktop_bin }}" mac-stage/aperto-desktop
