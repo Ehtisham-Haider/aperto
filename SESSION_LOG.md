@@ -15,3 +15,5 @@
   - Hardened `apps/extension` (safe DOM `textContent`, watch-page filtering, `storage.onChanged`, offline-first daemon sync alarm) and added tests.
   - Wired `apps/desktop` to live `aperto-daemon` API with honest online/offline badge.
   - Expanded `.github/workflows/ci.yml` to run Rust tests & release builds on both `ubuntu-latest` and `windows-latest`.
+  - Opened PR #1, caught & fixed missing `Utc` import in `aperto-core` tests on first CI run, verified all 3 CI jobs GREEN, and squash-merged PR #1 (`5366cc7`) to `main`.
+  - Added release workflow (`.github/workflows/release.yml`), Linux/macOS/Windows service configs, Android Kotlin `FocusPolicyEngine.kt`, desktop Ed25519 token verification UI, MV3 popup daemon/lock badge + Sync button, and DOM behavioral tests (`6/6` passing).

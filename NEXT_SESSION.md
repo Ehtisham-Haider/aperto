@@ -1,11 +1,11 @@
 # Next Session Resume Checkpoint
 
 ## Exact Next Actions
-1. Review `PROJECT_STATE.md`, `docs/FEATURE_AUDIT.md`, `TASKS.md`, and `gh pr list`.
-2. Confirm GitHub Actions CI (`node-workspace` + `rust-workspace` on Ubuntu & Windows) is green for the `feature/ed25519-and-audit` PR.
-3. Continue Priority 2 & 3 items in `TASKS.md`:
-   - Install MSVC ARM64 Build Tools component (or cross-compile `x86_64-pc-windows-msvc`) to run `aperto-daemon` binary locally on Windows 11 ARM64.
-   - Add automated Windows/Linux/macOS release build workflow (`release.yml`) producing downloadable binaries & extension ZIP.
-   - Expand `apps/extension` verification in a real browser environment.
-   - Scaffold native Android Kotlin client (`apps/android`) with `UsageStats` + `VpnService` architecture.
-   - Wire Ed25519 release-token paste/submit modal in `apps/desktop` directly to `POST /api/v1/commitment/release`.
+1. Review `PROJECT_STATE.md`, `TASKS.md`, `docs/FEATURE_AUDIT.md`, and `gh pr list`.
+2. Merge PR #2 (`feature/extension-daemon-ui-and-dom-tests`) once CI is green.
+3. Continue Priority 2–5 items:
+   - Install MSVC ARM64 Build Tools component on host so `aperto-daemon.exe` links natively for ARM64 (`aarch64-pc-windows-msvc`).
+   - Add Windows ARM64 cross-compile / native runner job to `.github/workflows/release.yml`.
+   - Load `apps/extension/dist` in Chrome/Edge and verify against live YouTube/Instagram pages.
+   - Add unit tests for `apps/android/app/src/main/java/dev/aperto/FocusPolicyEngine.kt` and complete Gradle scaffolding.
+   - Verify send-as alias `contact@ehtishamhaider.dev` before sending any personalized creator outreach emails.

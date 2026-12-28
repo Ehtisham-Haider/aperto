@@ -2,6 +2,9 @@ const ids = {
   enabled: document.getElementById('enabled'),
   dot: document.getElementById('statusDot'),
   blockedCount: document.getElementById('blockedCount'),
+  daemonBadge: document.getElementById('daemonBadge'),
+  lockBadge: document.getElementById('lockBadge'),
+  syncBtn: document.getElementById('syncBtn'),
   ytShorts: document.getElementById('ytShorts'),
   ytHome: document.getElementById('ytHome'),
   ytRecs: document.getElementById('ytRecs'),
@@ -12,8 +15,16 @@ const ids = {
 
 function render(s) {
   ids.enabled.checked = Boolean(s.enabled);
+  ids.enabled.disabled = Boolean(s.commitmentLocked);
   ids.dot.classList.toggle('off', !s.enabled);
   ids.blockedCount.textContent = String(s.blockedTodayCount ?? 0);
+  if (ids.daemonBadge) {
+    ids.daemonBadge.textContent = s.daemonConnected ? 'Daemon Connected' : 'Standalone (Offline)';
+    ids.daemonBadge.className = `badge ${s.daemonConnected ? 'badge-on' : 'badge-off'}`;
+  }
+  if (ids.lockBadge) {
+    ids.lockBadge.style.display = s.commitmentLocked ? 'inline-block' : 'none';
+  }
   ids.ytShorts.checked = Boolean(s.youtube?.blockShorts);
   ids.ytHome.checked = Boolean(s.youtube?.hideHomeFeed);
   ids.ytRecs.checked = Boolean(s.youtube?.hideRecommendations);
@@ -24,8 +35,10 @@ function render(s) {
 
 async function load() {
   const data = await chrome.storage.local.get('apertoSettings');
-  const s = data.apertoSettings ?? {
+  let s = data.apertoSettings ?? {
     enabled: true,
+    daemonConnected: false,
+    commitmentLocked: false,
     youtube: { blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true },
     instagram: { blockReels: true, blockExplore: true, hideSuggested: true },
     blockedDomains: ['tiktok.com', 'twitch.tv', 'netflix.com', 'facebook.com'],
@@ -36,7 +49,7 @@ async function load() {
   const save = async () => {
     const updated = {
       ...s,
-      enabled: ids.enabled.checked,
+      enabled: s.commitmentLocked ? true : ids.enabled.checked,
       youtube: {
         ...s.youtube,
         blockShorts: ids.ytShorts.checked,
@@ -50,12 +63,25 @@ async function load() {
         blockExplore: ids.igExplore.checked,
       },
     };
+    s = updated;
     await chrome.storage.local.set({ apertoSettings: updated });
     render(updated);
   };
 
   Object.values(ids).forEach((el) => {
     if (el instanceof HTMLInputElement) el.addEventListener('change', save);
+  });
+
+  ids.syncBtn?.addEventListener('click', () => {
+    ids.syncBtn.textContent = '…';
+    chrome.runtime.sendMessage({ type: 'APERTO_SYNC_DAEMON' }, async () => {
+      const fresh = await chrome.storage.local.get('apertoSettings');
+      if (fresh.apertoSettings) {
+        s = fresh.apertoSettings;
+        render(s);
+      }
+      ids.syncBtn.textContent = 'Sync';
+    });
   });
 }
 
