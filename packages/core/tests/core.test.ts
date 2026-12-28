@@ -11,6 +11,7 @@ import {
   evaluateSchedule,
   evaluateWebsiteRule,
   generateReviewSummary,
+  generateTrustedContactKeyPair,
   isCommitmentLocked,
   issueSignedReleaseToken,
   mergePolicyEnvelopes,
@@ -164,8 +165,11 @@ test('scheduler enforces daily recreation allowance, resets properly, and handle
   assert.equal(evaluateSchedule([overnight], refreshed, tueEarly).restrictionsActive, true);
 });
 
-test('Commitment Lock enforces signed single-use tokens, expiry, and replay protection', () => {
-  const secret = 'test-trusted-contact-hmac-secret-key';
+test('Commitment Lock enforces Ed25519 asymmetric signed single-use tokens, tampering, expiry, and replay protection', () => {
+  const trusted = generateTrustedContactKeyPair();
+  const attacker = generateTrustedContactKeyPair();
+  assert.equal(trusted.publicKeyHex.length, 64);
+
   const start = new Date('2026-12-28T10:00:00Z');
   const commitment = activateCommitment({
     name: 'Exam Sprint',
@@ -176,31 +180,48 @@ test('Commitment Lock enforces signed single-use tokens, expiry, and replay prot
 
   assert.equal(isCommitmentLocked(commitment, start), true);
 
-  // Invalid secret rejected
+  // Forged signature from attacker keypair rejected
   const forged = issueSignedReleaseToken({
     commitmentId: commitment.id,
     releaseType: 'permanent',
     approvedBy: 'attacker',
-    signingSecret: 'wrong-secret',
+    trustedPrivateKeyPem: attacker.privateKeyPem,
     now: start,
   });
-  const badRes = verifyAndApplyReleaseToken(commitment, forged, secret, start);
+  const badRes = verifyAndApplyReleaseToken(commitment, forged, trusted.publicKeyPem, start);
   assert.equal(badRes.ok, false);
   assert.equal(isCommitmentLocked(badRes.commitment, start), true);
+
+  // Tampered payload rejected even with a valid original signature
+  const validForTamper = issueSignedReleaseToken({
+    commitmentId: commitment.id,
+    releaseType: 'temporary',
+    approvedBy: 'mentor@example.com',
+    trustedPrivateKeyPem: trusted.privateKeyPem,
+    durationMinutes: 15,
+    now: start,
+  });
+  const tampered = {
+    ...validForTamper,
+    payload: { ...validForTamper.payload, releaseType: 'permanent' as const },
+  };
+  const tamperRes = verifyAndApplyReleaseToken(commitment, tampered, trusted.publicKeyPem, start);
+  assert.equal(tamperRes.ok, false);
+  assert.equal(isCommitmentLocked(tamperRes.commitment, start), true);
 
   // Expired token rejected
   const expired = issueSignedReleaseToken({
     commitmentId: commitment.id,
     releaseType: 'permanent',
     approvedBy: 'mentor@example.com',
-    signingSecret: secret,
+    trustedPrivateKeyPem: trusted.privateKeyPem,
     ttlMinutes: 5,
     now: start,
   });
   const expCheck = verifyAndApplyReleaseToken(
     commitment,
     expired,
-    secret,
+    trusted.publicKeyPem,
     new Date('2026-12-28T10:30:00Z')
   );
   assert.equal(expCheck.ok, false);
@@ -210,12 +231,12 @@ test('Commitment Lock enforces signed single-use tokens, expiry, and replay prot
     commitmentId: commitment.id,
     releaseType: 'temporary',
     approvedBy: 'mentor@example.com',
-    signingSecret: secret,
+    trustedPrivateKeyPem: trusted.privateKeyPem,
     ttlMinutes: 15,
     durationMinutes: 60,
     now: start,
   });
-  const tempApplied = verifyAndApplyReleaseToken(commitment, tempToken, secret, new Date('2026-12-28T10:05:00Z'));
+  const tempApplied = verifyAndApplyReleaseToken(commitment, tempToken, trusted.publicKeyPem, new Date('2026-12-28T10:05:00Z'));
   assert.equal(tempApplied.ok, true);
   assert.equal(isCommitmentLocked(tempApplied.commitment, new Date('2026-12-28T10:30:00Z')), false);
   assert.equal(isCommitmentLocked(tempApplied.commitment, new Date('2026-12-28T11:30:00Z')), true);
@@ -224,7 +245,7 @@ test('Commitment Lock enforces signed single-use tokens, expiry, and replay prot
   const replay = verifyAndApplyReleaseToken(
     tempApplied.commitment,
     tempToken,
-    secret,
+    trusted.publicKeyPem,
     new Date('2026-12-28T10:10:00Z')
   );
   assert.equal(replay.ok, false);

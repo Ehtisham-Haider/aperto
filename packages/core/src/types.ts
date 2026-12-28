@@ -190,7 +190,7 @@ export interface TrustedContact {
   id: ID;
   name: string;
   email: string;
-  publicKeyHex?: string;
+  publicKeyPem?: string;
   verified: boolean;
   addedAt: string;
 }

@@ -2,12 +2,10 @@
 resolver = "2"
 members = [
     "crates/aperto-core",
+    "crates/aperto-daemon",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/Ehtisham-Haider/aperto"
-homepage = "https://github.com/Ehtisham-Haider/aperto"
-authors = ["Ehtisham Haider <contact@ehtishamhaider.dev>", "Aperto Contributors"]

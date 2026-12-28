@@ -5,17 +5,21 @@
 - [x] Competitive market research (10+ products)
 - [x] Product naming (30 candidates, collision check -> **Aperto**)
 - [x] Repository creation (`D:\Aperto` & `Ehtisham-Haider/aperto`)
-- [ ] Brand identity assets & UI mockups (generating)
-- [ ] Complete documentation suite & Mermaid architecture diagrams
-- [ ] GitHub Actions CI & issue/PR templates
+- [x] Documentation suite & Mermaid architecture diagrams
+- [x] Independent Feature Audit (`docs/FEATURE_AUDIT.md`)
+- [x] GitHub Actions CI & issue templates (Ubuntu + Windows Rust matrix)
 
-## Phase 2 — First Functional Vertical Slice
-- [ ] `@aperto/core`: Goal management, policy engine, hybrid content classifier, scheduler & daily recreation allowance, Commitment Lock cryptographic token protocol, platform adapters (YouTube, Instagram, TikTok, Reddit, X, Facebook), website categorizer
-- [ ] Comprehensive automated unit & integration tests (`node --test` / Vitest)
-- [ ] `@aperto/extension`: Manifest V3 browser extension (YouTube Shorts/Feed/Autoplay/Category filter, Instagram Reels/Explore filter, website blocker, popup UI, background service worker)
-- [ ] `@aperto/desktop`: Full React + TypeScript desktop UI covering Dashboard, Goals, Tasks, Social Filters (YouTube & Instagram), Websites, Apps, Scheduling, Commitment Lock, Trusted Contacts, Analytics, Devices, Privacy, Settings
-- [ ] `crates/aperto-core`: Rust core crate mirroring domain model & commitment lock
+## Phase 2 — Functional Core, Security & Native Daemon
+- [x] `@aperto/core`: Goal management, policy engine, classifier, scheduler, daily allowance, **Ed25519 asymmetric Commitment Lock**, platform adapters, website categorizer
+- [x] Automated unit tests (`node --test` passing across core + extension)
+- [x] `@aperto/extension`: MV3 hardened extension (safe DOM APIs, YouTube watch-page filtering, live storage listener, daemon sync with offline fallback)
+- [x] `@aperto/desktop`: Interactive dashboard wired to live `aperto-daemon` loopback API with honest online/offline badge
+- [x] `crates/aperto-core`: Full Rust core engine with Ed25519 Commitment Lock, scheduler, classifier, atomic JSON store
+- [x] `crates/aperto-daemon`: Native OS enforcement daemon (hosts-file manager with backup/restore, process scanner, HTTP/JSON IPC server)
+- [x] Rust toolchain installed on Windows 11 ARM64 host (`rustc 1.101.0`)
 
-## Phase 3 — Web Landing Page, Marketing & Outreach
-- [ ] `@aperto/web`: High-converting landing page with OS/architecture detection, interactive demo, docs viewer, download hub, FAQ
-- [ ] Marketing kit: New Year 2027 campaign, launch posts, HTML email template, creator outreach CSV
+## Phase 3 — Packaging, Cross-Platform & Launch
+- [ ] Release automation workflow (Windows ARM64/x64, Linux, macOS, MV3 ZIP)
+- [ ] Native Android Kotlin client
+- [ ] Linux systemd & macOS LaunchDaemon configs
+- [ ] Verify send-as alias `contact@ehtishamhaider.dev` before sending any creator outreach

@@ -1,10 +1,11 @@
 # Next Session Resume Checkpoint
 
 ## Exact Next Actions
-1. Review `PROJECT_STATE.md`, `TASKS.md`, and `git status` / `git log -n 5`.
-2. If Rust toolchain is installed, run `cargo test` in `D:\Aperto\crates\aperto-core`; otherwise install via `winget install --id Rustlang.Rustup`.
-3. Continue highest-priority unfinished items in `TASKS.md`:
-   - Wire Tauri 2 native wrapper around `apps/desktop` once Rust/MSVC ARM64 toolchain is verified.
-   - Implement Windows native hosts-file / process monitoring enforcement daemon in `crates/aperto-core`.
-   - Expand browser extension E2E verification with real YouTube/Instagram DOM fixtures.
-   - Verify send-as alias `contact@ehtishamhaider.dev` before sending up to 3 personalized creator outreach emails/day.
+1. Review `PROJECT_STATE.md`, `docs/FEATURE_AUDIT.md`, `TASKS.md`, and `gh pr list`.
+2. Confirm GitHub Actions CI (`node-workspace` + `rust-workspace` on Ubuntu & Windows) is green for the `feature/ed25519-and-audit` PR.
+3. Continue Priority 2 & 3 items in `TASKS.md`:
+   - Install MSVC ARM64 Build Tools component (or cross-compile `x86_64-pc-windows-msvc`) to run `aperto-daemon` binary locally on Windows 11 ARM64.
+   - Add automated Windows/Linux/macOS release build workflow (`release.yml`) producing downloadable binaries & extension ZIP.
+   - Expand `apps/extension` verification in a real browser environment.
+   - Scaffold native Android Kotlin client (`apps/android`) with `UsageStats` + `VpnService` architecture.
+   - Wire Ed25519 release-token paste/submit modal in `apps/desktop` directly to `POST /api/v1/commitment/release`.
