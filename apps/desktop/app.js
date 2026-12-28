@@ -114,9 +114,80 @@ function loadState() {
   }
 }
 
+async function syncConfigToDaemon() {
+  if (!daemonStatus.connected) return;
+  const payload = {
+    enabled: true,
+    goals: state.goals.map((g) => ({
+      id: g.id,
+      title: g.title,
+      horizon: g.horizon,
+      category: g.category ?? 'custom',
+      milestones: (g.milestones ?? []).map((m) => ({ id: m.id, title: m.title, completed: Boolean(m.done) })),
+    })),
+    tasks: state.tasks.map((t) => ({
+      id: t.id,
+      goalId: t.goalId ?? 'g1',
+      title: t.title,
+      cadence: t.cadence ?? 'daily',
+      completed: Boolean(t.done),
+    })),
+    youtube: {
+      blockEntireSite: false,
+      blockShorts: Boolean(state.youtube.blockShorts),
+      hideHomeFeed: Boolean(state.youtube.hideHomeFeed),
+      hideRecommendations: Boolean(state.youtube.hideRecommendations),
+      disableAutoplay: Boolean(state.youtube.disableAutoplay),
+      blockGaming: Boolean(state.youtube.blockGaming),
+      blockEntertainment: true,
+      allowEducational: true,
+      allowProgramming: Boolean(state.youtube.allowProgramming),
+      allowedChannels: state.youtube.allowedChannels ?? [],
+      blockedChannels: [],
+      allowedKeywords: ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
+      blockedKeywords: ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
+    },
+    instagram: {
+      blockEntireSite: false,
+      blockReels: Boolean(state.instagram.blockReels),
+      blockExplore: Boolean(state.instagram.blockExplore),
+      hideSuggestedPosts: Boolean(state.instagram.hideSuggested),
+      blockedAccounts: [],
+      allowedAccounts: [],
+    },
+    blockedDomains: state.blockedWebsites ?? [],
+    appRules: [
+      { id: 'app-steam', name: 'Steam', identifiers: ['steam.exe', 'steam'], category: 'game', decision: 'block' },
+      { id: 'app-epic', name: 'Epic Games Launcher', identifiers: ['EpicGamesLauncher.exe'], category: 'game', decision: 'block' },
+    ],
+    scheduleWindows: [
+      {
+        id: 'w-focus',
+        name: 'Deep Focus Morning',
+        mode: state.scheduleMode || 'study',
+        daysOfWeek: [1, 2, 3, 4, 5],
+        startMinute: 480,
+        endMinute: 720,
+        allDay: false,
+        enabled: true,
+      },
+    ],
+    allowance: {
+      dailyLimitMinutes: Number(state.allowance.limitMinutes) || 120,
+      usedMinutes: Number(state.allowance.usedMinutes) || 0,
+      resetHour: 4,
+      resetMinute: 0,
+      lastResetKey: new Date().toISOString().slice(0, 10),
+    },
+    commitment: null,
+  };
+  await daemonFetch('/config', { method: 'PUT', body: JSON.stringify(payload) });
+}
+
 let state = loadState();
 function save() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  syncConfigToDaemon();
 }
 
 function renderNav() {
