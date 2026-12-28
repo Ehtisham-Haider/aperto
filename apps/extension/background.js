@@ -1,4 +1,5 @@
 const DAEMON_POLICY_URL = 'http://127.0.0.1:47321/api/v1/policy';
+const DAEMON_SCHEDULE_URL = 'http://127.0.0.1:47321/api/v1/schedule';
 const DAEMON_ANALYTICS_URL = 'http://127.0.0.1:47321/api/v1/analytics/event';
 const SYNC_ALARM = 'aperto-daemon-sync';
 
@@ -35,6 +36,11 @@ async function syncFromDaemon() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const remote = await res.json();
     const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
+    let schedule = existing.schedule ?? null;
+    try {
+      const schedRes = await fetch(DAEMON_SCHEDULE_URL, { signal: AbortSignal.timeout(1000) });
+      if (schedRes.ok) schedule = await schedRes.json();
+    } catch { /* keep prior schedule state */ }
     const merged = {
       ...existing,
       enabled: typeof remote.enabled === 'boolean' ? remote.enabled : existing.enabled,
@@ -42,6 +48,7 @@ async function syncFromDaemon() {
       instagram: { ...existing.instagram, ...(remote.instagram ?? {}) },
       blockedDomains: Array.isArray(remote.blockedDomains) ? remote.blockedDomains : existing.blockedDomains,
       commitmentLocked: Boolean(remote.commitmentLocked),
+      schedule,
       daemonConnected: true,
       lastSyncedAt: new Date().toISOString(),
     };

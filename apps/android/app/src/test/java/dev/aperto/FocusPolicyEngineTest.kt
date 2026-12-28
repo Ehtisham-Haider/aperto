@@ -21,4 +21,19 @@ class FocusPolicyEngineTest {
         val disabled = cfg.copy(enabled = false)
         assertEquals(FilterDecision.ALLOW, FocusPolicyEngine.evaluatePackage("com.zhiliaoapp.musically", disabled))
     }
+
+    @Test
+    fun evaluatesShortsReelsAndExploreUrls() {
+        val cfg = AndroidPolicyConfig(
+            enabled = true,
+            blockYouTubeShorts = true,
+            blockInstagramReels = true,
+            blockInstagramExplore = true
+        )
+        assertEquals(FilterDecision.BLOCK, FocusPolicyEngine.evaluateUrl("https://www.youtube.com/shorts/abc123", cfg))
+        assertEquals(FilterDecision.ALLOW, FocusPolicyEngine.evaluateUrl("https://www.youtube.com/watch?v=rust101", cfg))
+        assertEquals(FilterDecision.BLOCK, FocusPolicyEngine.evaluateUrl("https://www.instagram.com/reels/xyz/", cfg))
+        assertEquals(FilterDecision.BLOCK, FocusPolicyEngine.evaluateUrl("https://www.instagram.com/explore/", cfg))
+        assertEquals(FilterDecision.ALLOW, FocusPolicyEngine.evaluateUrl("https://www.instagram.com/direct/inbox/", cfg))
+    }
 }

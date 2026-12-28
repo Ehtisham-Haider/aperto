@@ -36,7 +36,11 @@
     body.appendChild(card);
 
     document.documentElement.replaceChildren(body);
-    globalThis.chrome?.runtime?.sendMessage?.({ type: 'APERTO_INCREMENT_BLOCKED' });
+    globalThis.chrome?.runtime?.sendMessage?.({
+      type: 'APERTO_INCREMENT_BLOCKED',
+      platform: 'website',
+      domain: host,
+    });
   }
 
   getSettings().then((settings) => {

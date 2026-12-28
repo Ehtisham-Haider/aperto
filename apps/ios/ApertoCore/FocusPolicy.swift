@@ -47,4 +47,32 @@ public enum FocusPolicy {
         }
         return isBlocked ? .block : .allow
     }
+
+    public static func evaluateURL(_ input: String, config: IOSPolicyConfig) -> FilterDecision {
+        guard config.enabled else { return .allow }
+        let lower = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let withoutScheme = lower
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+        let hostRaw = withoutScheme.split(separator: "/").first.map(String.init) ?? withoutScheme
+        let host = hostRaw.hasPrefix("www.") ? String(hostRaw.dropFirst(4)) : hostRaw
+        let path: String
+        if let slash = withoutScheme.firstIndex(of: "/") {
+            path = String(withoutScheme[slash...])
+        } else {
+            path = "/"
+        }
+
+        if config.blockYouTubeShorts,
+           (host == "youtube.com" || host.hasSuffix(".youtube.com")),
+           path.hasPrefix("/shorts/") {
+            return .block
+        }
+        if config.blockInstagramReels,
+           (host == "instagram.com" || host.hasSuffix(".instagram.com")),
+           (path.hasPrefix("/reels") || path.hasPrefix("/reel/")) {
+            return .block
+        }
+        return evaluateDomain(host, config: config)
+    }
 }

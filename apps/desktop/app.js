@@ -361,7 +361,9 @@ function renderWebsites() {
         ${state.blockedApps.map((a) => `<div class="row"><span>${a}</span><span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-amber'}">${daemonStatus.connected ? 'Daemon Monitored' : 'Daemon Offline'}</span></div>`).join('')}
         <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
           <button class="btn btn-teal" id="scanAppsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Scan Running Processes</button>
-          <button class="btn" id="previewHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Preview Hosts Blocklist</button>
+          <button class="btn" id="previewHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Preview Hosts</button>
+          <button class="btn btn-primary" id="applyHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Apply Hosts</button>
+          <button class="btn" id="restoreHostsBtn" ${daemonStatus.connected ? '' : 'disabled'}>Restore Hosts</button>
         </div>
         ${daemonStatus.lastScan ? `<div style="margin-top:10px;font-size:12px;color:#475569;">${daemonStatus.lastScan}</div>` : ''}
         ${daemonStatus.hostsPreview ? `<pre style="margin-top:10px;padding:10px;background:#0F172A;color:#E2E8F0;border-radius:8px;font-size:11px;overflow:auto;max-height:180px;">${daemonStatus.hostsPreview.replace(/</g, '&lt;')}</pre>` : ''}
@@ -533,6 +535,26 @@ function bindEvents() {
       daemonStatus.hostsPreview = res.data.preview ?? '';
     } else {
       daemonStatus.hostsPreview = res.data?.error ?? 'Unable to preview hosts file.';
+    }
+    render();
+  });
+  document.getElementById('applyHostsBtn')?.addEventListener('click', async () => {
+    const res = await daemonFetch('/hosts/apply', { method: 'POST', body: JSON.stringify({ dryRun: false }) });
+    if (res.ok && res.data?.ok) {
+      daemonStatus.lastScan = `Hosts file updated at ${res.data.hostsFilePath}.`;
+      daemonStatus.hostsPreview = res.data.content ?? '';
+    } else {
+      daemonStatus.lastScan = res.data?.error ?? 'Failed to apply hosts file (run daemon as Administrator).';
+    }
+    render();
+  });
+  document.getElementById('restoreHostsBtn')?.addEventListener('click', async () => {
+    const res = await daemonFetch('/hosts/restore', { method: 'POST', body: JSON.stringify({ dryRun: false }) });
+    if (res.ok && res.data?.ok) {
+      daemonStatus.lastScan = `Hosts file restored at ${res.data.hostsFilePath}.`;
+      daemonStatus.hostsPreview = res.data.content ?? '';
+    } else {
+      daemonStatus.lastScan = res.data?.error ?? 'Failed to restore hosts file.';
     }
     render();
   });

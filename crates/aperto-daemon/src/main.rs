@@ -679,10 +679,33 @@ fn handle_request(
     }
 }
 
-fn serve(port: u16, config_path: PathBuf) -> Result<(), String> {
+fn serve(port: u16, config_path: PathBuf, auto_enforce_secs: Option<u64>) -> Result<(), String> {
     let cfg = load_or_default(&config_path)?;
     let _ = save_atomic(&config_path, &cfg);
     let state = Arc::new(Mutex::new(cfg));
+    if let Some(interval) = auto_enforce_secs.filter(|s| *s >= 5) {
+        let bg_state = Arc::clone(&state);
+        thread::spawn(move || loop {
+            thread::sleep(std::time::Duration::from_secs(interval));
+            let (enabled, rules) = {
+                let c = bg_state.lock().unwrap();
+                (c.enabled, c.app_rules.clone())
+            };
+            if !enabled || rules.is_empty() {
+                continue;
+            }
+            if let Ok(running) = process::list_running_processes() {
+                let matches = process::find_blocked_processes(&running, &rules);
+                if !matches.is_empty() {
+                    let actions = process::enforce_blocked_processes(&matches, false);
+                    for a in actions {
+                        eprintln!("[auto-enforce] {}: {}", a.process_name, a.message);
+                    }
+                }
+            }
+        });
+        println!("aperto-daemon auto-enforce loop enabled (interval={}s)", interval);
+    }
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).map_err(|e| format!("Failed to bind {addr}: {e}"))?;
     println!(
@@ -711,7 +734,11 @@ fn main() {
                 .find(|w| w[0] == "--port")
                 .and_then(|w| w[1].parse::<u16>().ok())
                 .unwrap_or(47321);
-            if let Err(e) = serve(port, cfg_path) {
+            let auto_enforce_secs = args
+                .windows(2)
+                .find(|w| w[0] == "--auto-enforce-secs")
+                .and_then(|w| w[1].parse::<u64>().ok());
+            if let Err(e) = serve(port, cfg_path, auto_enforce_secs) {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             }

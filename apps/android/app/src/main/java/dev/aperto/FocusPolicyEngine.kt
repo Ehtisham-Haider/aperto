@@ -39,4 +39,28 @@ object FocusPolicyEngine {
             FilterDecision.ALLOW
         }
     }
+
+    fun evaluateUrl(url: String, config: AndroidPolicyConfig): FilterDecision {
+        if (!config.enabled) return FilterDecision.ALLOW
+        val lower = url.trim().lowercase()
+        val withoutScheme = lower.removePrefix("https://").removePrefix("http://")
+        val host = withoutScheme.substringBefore('/').substringBefore('?').removePrefix("www.")
+        val path = "/" + withoutScheme.substringAfter('/', missingDelimiterValue = "")
+
+        if (config.blockYouTubeShorts &&
+            (host == "youtube.com" || host.endsWith(".youtube.com")) &&
+            path.startsWith("/shorts/")
+        ) {
+            return FilterDecision.BLOCK
+        }
+        if (host == "instagram.com" || host.endsWith(".instagram.com")) {
+            if (config.blockInstagramReels && (path.startsWith("/reels") || path.startsWith("/reel/"))) {
+                return FilterDecision.BLOCK
+            }
+            if (config.blockInstagramExplore && path.startsWith("/explore")) {
+                return FilterDecision.BLOCK
+            }
+        }
+        return evaluateDomain(host, config)
+    }
 }
