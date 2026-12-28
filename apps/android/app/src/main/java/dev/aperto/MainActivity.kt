@@ -104,7 +104,7 @@ fun ApertoApp(store: PolicyStore) {
             val start = Intent(context, AppBlockMonitorService::class.java).setAction(AppBlockMonitorService.ACTION_START)
             context.startForegroundService(start)
             appMonitorActive = true
-        } else if (!state.commitmentLocked) {
+        } else if (!state.isEffectivelyLocked()) {
             val stop = Intent(context, AppBlockMonitorService::class.java).setAction(AppBlockMonitorService.ACTION_STOP)
             context.startService(stop)
             appMonitorActive = false
@@ -131,7 +131,7 @@ fun ApertoApp(store: PolicyStore) {
                 context.startForegroundService(start)
                 vpnActive = true
             }
-        } else if (!state.commitmentLocked) {
+        } else if (!state.isEffectivelyLocked()) {
             val stop = Intent(context, ApertoVpnService::class.java).setAction(ApertoVpnService.ACTION_STOP)
             context.startService(stop)
             vpnActive = false
@@ -477,21 +477,119 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
 private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
     var name by remember { mutableStateOf(state.commitmentName.ifEmpty { "Focus Sprint" }) }
     var pubkey by remember { mutableStateOf(state.trustedPublicKeyHex) }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    var tokenInput by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+
+    val effectivelyLocked = state.isEffectivelyLocked()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text("Commitment Lock", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(
-            if (state.commitmentLocked)
-                "LOCKED: '${state.commitmentName}' is active. Disabling shields or removing blocked rules is prevented in-app until released."
-            else
-                "Lock your current rules during a focus commitment. Provide a trusted contact's Ed25519 public key generated off-device."
+            when {
+                effectivelyLocked ->
+                    "LOCKED: '${state.commitmentName}' (${state.commitmentId.ifBlank { "legacy" }}) is active. " +
+                        "Disabling shields or removing blocked rules is prevented in-app until released with a signed Ed25519 token."
+                state.commitmentLocked && state.temporaryReleaseUntilIso.isNotBlank() ->
+                    "TEMPORARY RELEASE ACTIVE until ${state.temporaryReleaseUntilIso}. The lock automatically resumes afterwards."
+                else ->
+                    "Lock your current rules during a focus commitment. Provide a trusted contact's Ed25519 public key (64 hex chars) generated off-device."
+            }
         )
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Commitment name") }, enabled = !state.commitmentLocked, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = pubkey, onValueChange = { pubkey = it }, label = { Text("Trusted Contact Ed25519 Public Key (hex)") }, enabled = !state.commitmentLocked, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Commitment name") },
+            enabled = !state.commitmentLocked,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = pubkey,
+            onValueChange = { pubkey = it },
+            label = { Text("Trusted Contact Ed25519 Public Key (64 hex chars)") },
+            enabled = !state.commitmentLocked,
+            modifier = Modifier.fillMaxWidth()
+        )
         if (!state.commitmentLocked) {
             Button(
-                onClick = { onUpdate(state.copy(commitmentLocked = true, commitmentName = name.trim(), trustedPublicKeyHex = pubkey.trim())) },
+                onClick = {
+                    val cleanKey = pubkey.trim().lowercase()
+                    if (cleanKey.isNotEmpty() && !CommitmentLockVerifier.isValidPublicKeyHex(cleanKey)) {
+                        statusIsError = true
+                        statusMessage = "Public key must be exactly 32 bytes (64 hex characters)."
+                        return@Button
+                    }
+                    val newId = "cmt-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    onUpdate(
+                        state.copy(
+                            commitmentLocked = true,
+                            commitmentId = newId,
+                            commitmentName = name.trim().ifEmpty { "Focus Sprint" },
+                            commitmentEndsAtIso = "",
+                            temporaryReleaseUntilIso = "",
+                            trustedPublicKeyHex = cleanKey,
+                            usedNonces = emptySet()
+                        )
+                    )
+                    statusIsError = false
+                    statusMessage = "Commitment Lock activated ($newId)."
+                },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Activate Commitment Lock") }
+        } else {
+            HorizontalDivider()
+            Text("Apply Signed Release Token (Ed25519)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Paste the single-use JSON release token signed by your trusted contact's Ed25519 private key.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            OutlinedTextField(
+                value = tokenInput,
+                onValueChange = { tokenInput = it },
+                label = { Text("Signed release token JSON") },
+                minLines = 4,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                onClick = {
+                    val parsed = CommitmentLockVerifier.parseSignedTokenJson(tokenInput.trim())
+                    if (parsed.isFailure) {
+                        statusIsError = true
+                        statusMessage = parsed.exceptionOrNull()?.message ?: "Malformed token JSON"
+                        return@Button
+                    }
+                    val result = CommitmentLockVerifier.verifyAndApplyReleaseToken(
+                        state.toCommitmentLockState(),
+                        parsed.getOrThrow()
+                    )
+                    statusIsError = !result.ok
+                    statusMessage = result.reason
+                    if (result.ok) {
+                        val updated = result.updatedState
+                        onUpdate(
+                            state.copy(
+                                commitmentLocked = updated.active,
+                                temporaryReleaseUntilIso = updated.temporaryReleaseUntilIso,
+                                usedNonces = updated.usedNonces
+                            )
+                        )
+                        tokenInput = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Verify & Apply Release Token") }
+        }
+        statusMessage?.let { msg ->
+            Text(
+                msg,
+                color = if (statusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 }
