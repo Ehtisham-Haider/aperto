@@ -2,8 +2,10 @@ package dev.aperto
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -11,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -47,6 +51,14 @@ fun ApertoApp(store: PolicyStore) {
     var vpnActive by remember { mutableStateOf(ApertoVpnService.isRunning) }
     var blockedDnsCount by remember { mutableLongStateOf(ApertoVpnService.blockedDnsCount) }
     var allowedDnsCount by remember { mutableLongStateOf(ApertoVpnService.allowedDnsCount) }
+    var appMonitorActive by remember { mutableStateOf(AppBlockMonitorService.isRunning) }
+    var hasUsageAccess by remember { mutableStateOf(AppBlockMonitorService.hasUsageStatsPermission(context)) }
+    var hasOverlayPermission by remember { mutableStateOf(AppBlockMonitorService.hasOverlayPermission(context)) }
+    var blockedAppLaunches by remember { mutableLongStateOf(AppBlockMonitorService.blockedAppLaunches) }
+    var lastBlockedPackage by remember { mutableStateOf(AppBlockMonitorService.lastBlockedPackage) }
+    var accessibilityActive by remember { mutableStateOf(ApertoAccessibilityService.isConnected) }
+    var blockedSurfacesCount by remember { mutableLongStateOf(ApertoAccessibilityService.blockedSurfacesCount) }
+    var lastBlockedSurface by remember { mutableStateOf(ApertoAccessibilityService.lastBlockedSurface) }
     var tab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(tab) {
@@ -54,6 +66,14 @@ fun ApertoApp(store: PolicyStore) {
             vpnActive = ApertoVpnService.isRunning
             blockedDnsCount = ApertoVpnService.blockedDnsCount
             allowedDnsCount = ApertoVpnService.allowedDnsCount
+            appMonitorActive = AppBlockMonitorService.isRunning
+            hasUsageAccess = AppBlockMonitorService.hasUsageStatsPermission(context)
+            hasOverlayPermission = AppBlockMonitorService.hasOverlayPermission(context)
+            blockedAppLaunches = AppBlockMonitorService.blockedAppLaunches
+            lastBlockedPackage = AppBlockMonitorService.lastBlockedPackage
+            accessibilityActive = ApertoAccessibilityService.isConnected
+            blockedSurfacesCount = ApertoAccessibilityService.blockedSurfacesCount
+            lastBlockedSurface = ApertoAccessibilityService.lastBlockedSurface
             kotlinx.coroutines.delay(1000L)
         }
     }
@@ -64,6 +84,30 @@ fun ApertoApp(store: PolicyStore) {
         if (vpnActive) {
             val reload = Intent(context, ApertoVpnService::class.java).setAction(ApertoVpnService.ACTION_RELOAD)
             context.startService(reload)
+        }
+        if (appMonitorActive) {
+            val reloadMonitor = Intent(context, AppBlockMonitorService::class.java).setAction(AppBlockMonitorService.ACTION_RELOAD)
+            context.startService(reloadMonitor)
+        }
+    }
+
+    fun openSystemSettings(intent: Intent) {
+        try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            // Ignore on restricted OEM builds missing a specific settings activity.
+        }
+    }
+
+    fun toggleAppMonitor(enable: Boolean) {
+        if (enable) {
+            val start = Intent(context, AppBlockMonitorService::class.java).setAction(AppBlockMonitorService.ACTION_START)
+            context.startForegroundService(start)
+            appMonitorActive = true
+        } else if (!state.commitmentLocked) {
+            val stop = Intent(context, AppBlockMonitorService::class.java).setAction(AppBlockMonitorService.ACTION_STOP)
+            context.startService(stop)
+            appMonitorActive = false
         }
     }
 
@@ -121,9 +165,35 @@ fun ApertoApp(store: PolicyStore) {
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
             when (tab) {
-                0 -> DashboardScreen(state, vpnActive, blockedDnsCount, allowedDnsCount, ::toggleVpn) { mins ->
-                    update(state.copy(usedAllowanceMinutes = state.usedAllowanceMinutes + mins))
-                }
+                0 -> DashboardScreen(
+                    state = state,
+                    vpnActive = vpnActive,
+                    blockedDnsCount = blockedDnsCount,
+                    allowedDnsCount = allowedDnsCount,
+                    appMonitorActive = appMonitorActive,
+                    hasUsageAccess = hasUsageAccess,
+                    hasOverlayPermission = hasOverlayPermission,
+                    blockedAppLaunches = blockedAppLaunches,
+                    lastBlockedPackage = lastBlockedPackage,
+                    accessibilityActive = accessibilityActive,
+                    blockedSurfacesCount = blockedSurfacesCount,
+                    lastBlockedSurface = lastBlockedSurface,
+                    onToggleVpn = ::toggleVpn,
+                    onToggleAppMonitor = ::toggleAppMonitor,
+                    onOpenUsageSettings = { openSystemSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
+                    onOpenOverlaySettings = {
+                        openSystemSettings(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                        )
+                    },
+                    onOpenAccessibilitySettings = { openSystemSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    onConsumeAllowance = { mins ->
+                        update(state.copy(usedAllowanceMinutes = state.usedAllowanceMinutes + mins))
+                    }
+                )
                 1 -> GoalsScreen(state) { goals -> update(state.copy(goals = goals)) }
                 2 -> FiltersScreen(state, ::update)
                 3 -> CommitmentLockScreen(state, ::update)
@@ -163,11 +233,29 @@ private fun DashboardScreen(
     vpnActive: Boolean,
     blockedDnsCount: Long,
     allowedDnsCount: Long,
+    appMonitorActive: Boolean,
+    hasUsageAccess: Boolean,
+    hasOverlayPermission: Boolean,
+    blockedAppLaunches: Long,
+    lastBlockedPackage: String,
+    accessibilityActive: Boolean,
+    blockedSurfacesCount: Long,
+    lastBlockedSurface: String,
     onToggleVpn: (Boolean) -> Unit,
+    onToggleAppMonitor: (Boolean) -> Unit,
+    onOpenUsageSettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onConsumeAllowance: (Int) -> Unit
 ) {
     val remaining = (state.dailyAllowanceMinutes - state.usedAllowanceMinutes).coerceAtLeast(0)
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Local VPN Focus Shield", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -183,6 +271,55 @@ private fun DashboardScreen(
                     enabled = !vpnActive || !state.commitmentLocked
                 ) {
                     Text(if (vpnActive) (if (state.commitmentLocked) "Locked Active" else "Stop Shield") else "Activate Shield")
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("App Blocker (UsageStatsManager)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Usage Access: ${if (hasUsageAccess) "Granted" else "Needed"} • Overlay: ${if (hasOverlayPermission) "Granted" else "Fallback Notification"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (appMonitorActive) {
+                    val lastSuffix = if (lastBlockedPackage.isNotBlank()) " (last: $lastBlockedPackage)" else ""
+                    Text("Blocked launches: $blockedAppLaunches$lastSuffix", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!hasUsageAccess) {
+                        OutlinedButton(onClick = onOpenUsageSettings) { Text("Grant Usage") }
+                    }
+                    if (!hasOverlayPermission) {
+                        OutlinedButton(onClick = onOpenOverlaySettings) { Text("Grant Overlay") }
+                    }
+                }
+                Button(
+                    onClick = { onToggleAppMonitor(!appMonitorActive) },
+                    enabled = if (appMonitorActive) !state.commitmentLocked else hasUsageAccess
+                ) {
+                    Text(
+                        if (appMonitorActive) {
+                            if (state.commitmentLocked) "Locked Active" else "Stop App Monitor"
+                        } else {
+                            "Start App Monitor"
+                        }
+                    )
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Selective Shorts/Reels Filter (Optional)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (accessibilityActive) {
+                        "Connected — $blockedSurfacesCount surface exit(s)${if (lastBlockedSurface.isNotBlank()) " (last: $lastBlockedSurface)" else ""}."
+                    } else {
+                        "Not enabled — optional AccessibilityService scoped strictly to YouTube & Instagram."
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedButton(onClick = onOpenAccessibilitySettings) {
+                    Text(if (accessibilityActive) "Accessibility Settings" else "Enable Optional Filter")
                 }
             }
         }

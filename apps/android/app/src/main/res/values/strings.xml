@@ -3,4 +3,11 @@
     <string name="vpn_channel_name">Aperto Focus Shield</string>
     <string name="vpn_notification_title">Aperto Local Shield Active</string>
     <string name="vpn_notification_text">Filtering distractions locally on-device with zero telemetry.</string>
+    <string name="app_monitor_channel_name">Aperto App Blocker</string>
+    <string name="app_monitor_notification_title">Aperto App Monitor Active</string>
+    <string name="app_monitor_notification_text">Checking foreground apps locally against your blocked list.</string>
+    <string name="app_block_alert_channel_name">Aperto Focus Pause Alerts</string>
+    <string name="app_block_alert_title">Aperto Focus Pause</string>
+    <string name="accessibility_service_label">Aperto Selective Feed Filter</string>
+    <string name="accessibility_service_description">Optional local-only filter scoped strictly to YouTube and Instagram to exit Shorts, Reels, and Explore surfaces while keeping regular videos and messages open. Never reads other apps or sends data off-device.</string>
 </resources>
