@@ -31,4 +31,4 @@
 ## Phase 7 — Advanced Intelligence & Sync
 - Optional local ONNX/embedding content classifier
 - End-to-end encrypted cross-device sync (PostgreSQL + offline-first CRDT/LWW)
-- Accountability groups & smart weekly/monthly review exports
+- Accountability groups & smart weekly/monthly review exports (local weekly/monthly Markdown review export implemented in `@aperto/desktop`; accountability groups pending)

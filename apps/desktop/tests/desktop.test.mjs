@@ -681,3 +681,194 @@ test('desktop renders analytics trend chart, proportional breakdowns, XSS escapi
   const emptyHtml = vm.runInContext(`renderAnalyticsCard()`, sandbox);
   assert.match(emptyHtml, /No distraction blocks recorded yet/);
 });
+
+test('desktop builds weekly/monthly goal progress review Markdown and renders export controls safely', () => {
+  const storage = new Map();
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  // Empty state review
+  const emptyReview = vm.runInContext(`buildGoalProgressReview(7, '2026-12-29T12:00:00.000Z')`, sandbox);
+  assert.equal(emptyReview.periodDays, 7);
+  assert.equal(emptyReview.periodLabel, 'Weekly');
+  assert.equal(emptyReview.totalGoals, 0);
+  assert.equal(emptyReview.milestonePct, 0);
+  const emptyMd = vm.runInContext(`formatGoalReviewMarkdown(buildGoalProgressReview(7, '2026-12-29T12:00:00.000Z'))`, sandbox);
+  assert.match(emptyMd, /# Aperto Weekly Focus & Goal Review \(2026-12-29\)/);
+  assert.match(emptyMd, /_No goals configured yet\._/);
+
+  // Populated state with analytics
+  vm.runInContext(
+    `hydrateStateFromDaemon({
+      goals: [
+        { id: 'g1', title: 'Ship Aperto', horizon: '2027 Resolution', milestones: [{ id: 'm1', title: 'Review export', completed: true }, { id: 'm2', title: 'Device tests', completed: false }] }
+      ],
+      tasks: [
+        { id: 't1', goalId: 'g1', title: 'Write tests', cadence: 'daily', completed: true },
+        { id: 't2', goalId: 'g1', title: 'Audit lock', cadence: 'weekly', completed: false }
+      ],
+      allowance: { dailyLimitMinutes: 60, usedMinutes: 20, resetHour: 4, resetMinute: 0 }
+    }, false);
+    state.streakDays = 5;
+    daemonStatus.analytics = {
+      ok: true,
+      totalBlocked: 42,
+      blockedToday: 6,
+      dailyCounts: { '2026-12-29': 6, '2026-12-20': 10 },
+      blockedByPlatform: { youtube: 20, instagram: 12 },
+      blockedByDomain: { 'reddit.com': 15 }
+    };`,
+    sandbox
+  );
+
+  const monthly = vm.runInContext(`buildGoalProgressReview(30, '2026-12-29T12:00:00.000Z')`, sandbox);
+  assert.equal(monthly.periodLabel, 'Monthly');
+  assert.equal(monthly.completedMilestones, 1);
+  assert.equal(monthly.totalMilestones, 2);
+  assert.equal(monthly.milestonePct, 50);
+  assert.equal(monthly.completedTasks, 1);
+  assert.equal(monthly.totalTasks, 2);
+  assert.equal(monthly.analytics.periodBlocked, 16);
+  assert.equal(monthly.analytics.peakDay.dateKey, '2026-12-20');
+
+  const monthlyMd = vm.runInContext(`formatGoalReviewMarkdown(buildGoalProgressReview(30, '2026-12-29T12:00:00.000Z'))`, sandbox);
+  assert.match(monthlyMd, /# Aperto Monthly Focus & Goal Review \(2026-12-29\)/);
+  assert.match(monthlyMd, /Ship Aperto/);
+  assert.match(monthlyMd, /1\/2 milestones \(50%\)/);
+  assert.match(monthlyMd, /Distractions Blocked \(30d\):\*\* 16/);
+  assert.match(monthlyMd, /reddit\.com \(15\)/);
+
+  // Goals view renders export buttons and escapes goalsNotice
+  vm.runInContext(`goalsNotice = { text: 'Exported <script>alert(1)</script>', isError: false }`, sandbox);
+  const goalsHtml = vm.runInContext(`renderGoals()`, sandbox);
+  assert.match(goalsHtml, /data-export-review="7"/);
+  assert.match(goalsHtml, /data-export-review="30"/);
+  assert.match(goalsHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(goalsHtml, /<script>alert\(1\)<\/script>/);
+});
+
+test('desktop filters, sorts, tracks history, and XSS-escapes local media scan results', () => {
+  const storage = new Map();
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  vm.runInContext(
+    `recordMediaScan({
+      scannedPath: 'C:\\\\Videos\\\\<img src=x onerror=alert(1)>',
+      filesChecked: 10,
+      matchCount: 3,
+      totalSizeBytes: 15728640,
+      truncated: false,
+      matches: [
+        { fileName: 'alpha.mp4', extension: 'mp4', sizeBytes: 2097152 },
+        { fileName: 'zeta.mkv', extension: 'mkv', sizeBytes: 10485760 },
+        { fileName: 'tutorial<script>.mp4', extension: 'mp4', sizeBytes: 3145728 }
+      ]
+    })`,
+    sandbox
+  );
+
+  // Filter by extension
+  const mp4Only = vm.runInContext(`filterMediaScanFiles(daemonStatus.mediaScan.files, { extension: 'mp4' })`, sandbox);
+  assert.equal(mp4Only.length, 2);
+  assert.equal(mp4Only[0].fileName, 'tutorial<script>.mp4'); // largest first
+
+  // Filter by query + sort by name ascending
+  const searched = vm.runInContext(
+    `filterMediaScanFiles(daemonStatus.mediaScan.files, { query: 'ALP', sortBy: 'name_asc' })`,
+    sandbox
+  );
+  assert.equal(searched.length, 1);
+  assert.equal(searched[0].fileName, 'alpha.mp4');
+
+  // Record 5 more distinct paths to verify history cap of 5 and deduplication
+  for (let i = 1; i <= 5; i++) {
+    vm.runInContext(
+      `recordMediaScan({ scannedPath: 'C:\\\\Folder${i}', filesChecked: ${i}, matchCount: 0, totalSizeBytes: 0, matches: [] })`,
+      sandbox
+    );
+  }
+  assert.equal(vm.runInContext(`mediaScanHistory.length`, sandbox), 5);
+
+  // Re-record first malicious scan to verify rendered XSS escaping & controls
+  vm.runInContext(
+    `recordMediaScan({
+      scannedPath: 'C:\\\\Videos\\\\<img src=x>',
+      filesChecked: 3,
+      matchCount: 2,
+      totalSizeBytes: 5242880,
+      matches: [
+        { fileName: 'evil<script>.mp4', extension: 'mp4', sizeBytes: 3145728 },
+        { fileName: 'clip.mkv', extension: 'mkv', sizeBytes: 2097152 }
+      ]
+    })`,
+    sandbox
+  );
+  const mediaHtml = vm.runInContext(`renderMediaScanCard()`, sandbox);
+  assert.match(mediaHtml, /data-media-ext="all"/);
+  assert.match(mediaHtml, /data-media-ext="mp4"/);
+  assert.match(mediaHtml, /data-media-ext="mkv"/);
+  assert.match(mediaHtml, /id="mediaFilterQueryInput"/);
+  assert.match(mediaHtml, /id="mediaSortSelect"/);
+  assert.match(mediaHtml, /id="clearMediaHistoryBtn"/);
+  assert.match(mediaHtml, /evil&lt;script&gt;\.mp4/);
+  assert.doesNotMatch(mediaHtml, /evil<script>\.mp4/);
+  assert.match(mediaHtml, /&lt;img src=x&gt;/);
+  assert.doesNotMatch(mediaHtml, /<img src=x>/);
+});
