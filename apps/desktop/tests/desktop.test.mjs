@@ -538,3 +538,146 @@ test('desktop supports inline app-rule editing with validation, daemon sync, and
   assert.match(html, /value="discord\.exe, discordptb\.exe"/);
   assert.match(html, /data-cancel-edit-app-rule/);
 });
+
+test('desktop renders analytics trend chart, proportional breakdowns, XSS escaping, and safe CSV export', async () => {
+  const storage = new Map();
+  let fetchCalls = 0;
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          totalBlocked: 19,
+          blockedToday: 5,
+          dailyCounts: {
+            '2026-12-23': 2,
+            '2026-12-26': 7,
+            '2026-12-29': 5,
+          },
+          blockedByPlatform: {
+            youtube: 10,
+            instagram: 6,
+            'evil<script>': 3,
+          },
+          blockedByDomain: {
+            'reddit.com': 8,
+            'x.com': 4,
+            '=HYPERLINK("http://bad")': 1,
+          },
+        }),
+      };
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  // 7-day and 14-day series generation with zero-day gap filling and clamping
+  const trend7 = vm.runInContext(
+    `buildDailyAnalyticsSeries({ '2026-12-23': 2, '2026-12-26': 7, '2026-12-29': 5, '2026-12-25': -3, '2026-12-24': 'bad' }, 7, new Date('2026-12-29T12:00:00Z'))`,
+    sandbox
+  );
+  assert.equal(trend7.days, 7);
+  assert.equal(trend7.series.length, 7);
+  assert.equal(trend7.series[0].dateKey, '2026-12-23');
+  assert.equal(trend7.series[6].dateKey, '2026-12-29');
+  assert.equal(trend7.total, 14);
+  assert.equal(trend7.peak.dateKey, '2026-12-26');
+  assert.equal(trend7.peak.count, 7);
+  assert.equal(trend7.average, 2);
+
+  const trend14 = vm.runInContext(
+    `buildDailyAnalyticsSeries({ '2026-12-16': 4 }, 14, new Date('2026-12-29T12:00:00Z'))`,
+    sandbox
+  );
+  assert.equal(trend14.days, 14);
+  assert.equal(trend14.series.length, 14);
+  assert.equal(trend14.series[0].dateKey, '2026-12-16');
+  assert.equal(trend14.total, 4);
+
+  // Sorted breakdown with percentages and filtering
+  const breakdown = vm.runInContext(
+    `buildSortedBreakdown({ alpha: 2, beta: 8, gamma: 0, delta: -1 }, 2)`,
+    sandbox
+  );
+  assert.equal(breakdown.length, 2);
+  assert.equal(breakdown[0].key, 'beta');
+  assert.equal(breakdown[0].sharePct, 80);
+  assert.equal(breakdown[0].barPct, 100);
+  assert.equal(breakdown[1].key, 'alpha');
+  assert.equal(breakdown[1].sharePct, 20);
+  assert.equal(breakdown[1].barPct, 25);
+
+  // CSV formula-injection neutralization and structured sections
+  const csv = vm.runInContext(
+    `buildAnalyticsCsv({
+      totalBlocked: 13,
+      blockedToday: 5,
+      dailyCounts: { '2026-12-29': 5, '2026-12-26': 7 },
+      blockedByPlatform: { youtube: 10 },
+      blockedByDomain: { '=SUM(A1:A2)': 1, 'reddit.com': 8 }
+    })`,
+    sandbox
+  );
+  assert.match(csv, /^section,key,count\n/);
+  assert.match(csv, /summary,totalBlocked,13/);
+  assert.match(csv, /daily,2026-12-26,7\ndaily,2026-12-29,5/);
+  assert.match(csv, /platform,youtube,10/);
+  assert.match(csv, /domain,'=SUM\(A1:A2\),1/);
+
+  // Refresh while offline reports honest error
+  vm.runInContext(`daemonStatus.connected = false`, sandbox);
+  const offlineOk = await vm.runInContext(`refreshAnalytics()`, sandbox);
+  assert.equal(offlineOk, false);
+  assert.match(vm.runInContext(`analyticsNotice.text`, sandbox), /offline/i);
+
+  // Refresh while connected populates analytics and renders dashboard safely
+  vm.runInContext(`daemonStatus.connected = true`, sandbox);
+  const onlineOk = await vm.runInContext(`refreshAnalytics()`, sandbox);
+  assert.equal(onlineOk, true);
+  assert.ok(fetchCalls >= 1);
+
+  const html = vm.runInContext(`renderDashboard()`, sandbox);
+  assert.match(html, /data-analytics-range="7"/);
+  assert.match(html, /data-analytics-range="14"/);
+  assert.match(html, /id="refreshAnalyticsBtn"/);
+  assert.match(html, /id="exportAnalyticsCsvBtn"/);
+  assert.match(html, /analytics-chart/);
+  assert.match(html, /evil&lt;script&gt;/);
+  assert.doesNotMatch(html, /evil<script>/);
+
+  // Honest empty state when zero blocks recorded
+  vm.runInContext(
+    `daemonStatus.analytics = { ok: true, totalBlocked: 0, blockedToday: 0, dailyCounts: {}, blockedByPlatform: {}, blockedByDomain: {} }`,
+    sandbox
+  );
+  const emptyHtml = vm.runInContext(`renderAnalyticsCard()`, sandbox);
+  assert.match(emptyHtml, /No distraction blocks recorded yet/);
+});

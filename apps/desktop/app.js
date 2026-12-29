@@ -19,6 +19,8 @@ let daemonConfigCache = null;
 let editingScheduleWindowId = null;
 let editingAppRuleId = null;
 let backupNotice = null;
+let analyticsRangeDays = 7;
+let analyticsNotice = null;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -824,6 +826,212 @@ function renderNav() {
   }
 }
 
+function buildDailyAnalyticsSeries(dailyCounts, days = 7, referenceDate = new Date()) {
+  const safeDays = days === 14 ? 14 : 7;
+  const counts = dailyCounts && typeof dailyCounts === 'object' ? dailyCounts : {};
+  const end = new Date(Date.UTC(referenceDate.getUTCFullYear(), referenceDate.getUTCMonth(), referenceDate.getUTCDate()));
+  const series = [];
+  let total = 0;
+  let peak = { dateKey: '', label: '—', count: 0 };
+
+  for (let offset = safeDays - 1; offset >= 0; offset -= 1) {
+    const d = new Date(end.getTime());
+    d.setUTCDate(end.getUTCDate() - offset);
+    const dateKey = d.toISOString().slice(0, 10);
+    const raw = Number(counts[dateKey]);
+    const count = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+    const label = dateKey.slice(5);
+    series.push({ dateKey, label, count });
+    total += count;
+    if (count > peak.count) {
+      peak = { dateKey, label, count };
+    }
+  }
+
+  return {
+    days: safeDays,
+    series,
+    total,
+    peak,
+    average: Number((total / safeDays).toFixed(1)),
+  };
+}
+
+function buildSortedBreakdown(countsMap, limit = 6) {
+  if (!countsMap || typeof countsMap !== 'object') return [];
+  const entries = Object.entries(countsMap)
+    .map(([key, value]) => ({
+      key: String(key),
+      count: Number.isFinite(Number(value)) && Number(value) > 0 ? Math.round(Number(value)) : 0,
+    }))
+    .filter((item) => item.count > 0)
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+
+  const total = entries.reduce((sum, item) => sum + item.count, 0);
+  const max = entries[0]?.count ?? 0;
+  const sliced = Number.isFinite(limit) && limit > 0 ? entries.slice(0, limit) : entries;
+  return sliced.map((item) => ({
+    ...item,
+    sharePct: total > 0 ? Math.round((item.count / total) * 100) : 0,
+    barPct: max > 0 ? Math.max(4, Math.round((item.count / max) * 100)) : 0,
+  }));
+}
+
+function sanitizeCsvCell(value) {
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replaceAll('"', '""')}"`;
+  }
+  return str;
+}
+
+function buildAnalyticsCsv(analytics) {
+  const safe = analytics && typeof analytics === 'object' ? analytics : {};
+  const lines = ['section,key,count'];
+  const totalBlocked = Number.isFinite(Number(safe.totalBlocked)) ? Math.max(0, Math.round(Number(safe.totalBlocked))) : 0;
+  const blockedToday = Number.isFinite(Number(safe.blockedToday)) ? Math.max(0, Math.round(Number(safe.blockedToday))) : 0;
+  lines.push(['summary', 'totalBlocked', totalBlocked].map(sanitizeCsvCell).join(','));
+  lines.push(['summary', 'blockedToday', blockedToday].map(sanitizeCsvCell).join(','));
+
+  const daily = safe.dailyCounts && typeof safe.dailyCounts === 'object' ? safe.dailyCounts : {};
+  Object.keys(daily)
+    .sort()
+    .forEach((dateKey) => {
+      const count = Number.isFinite(Number(daily[dateKey])) && Number(daily[dateKey]) > 0 ? Math.round(Number(daily[dateKey])) : 0;
+      lines.push(['daily', dateKey, count].map(sanitizeCsvCell).join(','));
+    });
+
+  buildSortedBreakdown(safe.blockedByPlatform, 0).forEach((item) => {
+    lines.push(['platform', item.key, item.count].map(sanitizeCsvCell).join(','));
+  });
+  buildSortedBreakdown(safe.blockedByDomain, 0).forEach((item) => {
+    lines.push(['domain', item.key, item.count].map(sanitizeCsvCell).join(','));
+  });
+
+  return lines.join('\n') + '\n';
+}
+
+async function refreshAnalytics() {
+  if (!daemonStatus.connected) {
+    analyticsNotice = { text: 'Daemon is offline. Start aperto-daemon to refresh live analytics.', isError: true };
+    render();
+    return false;
+  }
+  const res = await daemonFetch('/analytics');
+  if (res.ok && res.data?.ok) {
+    daemonStatus.analytics = res.data;
+    analyticsNotice = { text: 'Analytics refreshed from aperto-daemon.', isError: false };
+    render();
+    return true;
+  }
+  analyticsNotice = { text: res.data?.error ?? `Failed to refresh analytics (HTTP ${res.status}).`, isError: true };
+  render();
+  return false;
+}
+
+function renderAnalyticsBreakdown(items, emptyMessage, fillClass) {
+  if (!items.length) {
+    return `<div style="font-size:12px;color:#64748B;">${escapeHtml(emptyMessage)}</div>`;
+  }
+  return items
+    .map(
+      (item) => `<div class="breakdown-row">
+        <div class="breakdown-meta">
+          <span>${escapeHtml(item.key)}</span>
+          <span class="breakdown-val">${item.count} (${item.sharePct}%)</span>
+        </div>
+        <div class="bar-track" style="margin:5px 0 0;height:7px;">
+          <div class="bar-fill ${fillClass}" style="width:${item.barPct}%"></div>
+        </div>
+      </div>`
+    )
+    .join('');
+}
+
+function renderAnalyticsCard() {
+  if (!daemonStatus.analytics) {
+    return daemonStatus.connected
+      ? `<div class="card" style="margin-top:16px;">
+          <div class="analytics-header">
+            <h2>Local Focus Analytics</h2>
+            <button type="button" class="btn" id="refreshAnalyticsBtn">Refresh</button>
+          </div>
+          <p style="font-size:13px;color:#64748B;margin:0;">Analytics data has not been loaded yet. Click <strong>Refresh</strong> to query aperto-daemon.</p>
+        </div>`
+      : '';
+  }
+
+  const analytics = daemonStatus.analytics;
+  const trend = buildDailyAnalyticsSeries(analytics.dailyCounts, analyticsRangeDays);
+  const maxDayCount = Math.max(1, ...trend.series.map((d) => d.count));
+  const platforms = buildSortedBreakdown(analytics.blockedByPlatform, 6);
+  const domains = buildSortedBreakdown(analytics.blockedByDomain, 6);
+  const hasAnyBlocks =
+    Number(analytics.totalBlocked ?? 0) > 0 || trend.total > 0 || platforms.length > 0 || domains.length > 0;
+
+  return `
+    <div class="card" style="margin-top:16px;">
+      <div class="analytics-header">
+        <div>
+          <h2 style="margin-bottom:2px;">Local Focus Analytics</h2>
+          <span style="font-size:12px;color:#64748B;">Stored locally by aperto-daemon • Zero telemetry</span>
+        </div>
+        <div class="analytics-actions">
+          <button type="button" class="btn ${analyticsRangeDays === 7 ? 'btn-active' : ''}" data-analytics-range="7">7d</button>
+          <button type="button" class="btn ${analyticsRangeDays === 14 ? 'btn-active' : ''}" data-analytics-range="14">14d</button>
+          <button type="button" class="btn" id="refreshAnalyticsBtn">Refresh</button>
+          <button type="button" class="btn" id="exportAnalyticsCsvBtn">Export CSV</button>
+        </div>
+      </div>
+      ${analyticsNotice ? `<div style="font-size:12.5px;margin-bottom:12px;color:${analyticsNotice.isError ? '#DC2626' : '#0F766E'};">${escapeHtml(analyticsNotice.text)}</div>` : ''}
+      <div class="analytics-summary">
+        <div class="analytics-stat">
+          <span class="kpi-label">${trend.days}-Day Blocks</span>
+          <strong>${trend.total}</strong>
+        </div>
+        <div class="analytics-stat">
+          <span class="kpi-label">Daily Average</span>
+          <strong>${trend.average}</strong>
+        </div>
+        <div class="analytics-stat">
+          <span class="kpi-label">Peak Day</span>
+          <strong>${trend.peak.count > 0 ? `${escapeHtml(trend.peak.label)} (${trend.peak.count})` : '—'}</strong>
+        </div>
+      </div>
+      ${hasAnyBlocks ? `
+      <div style="margin:14px 0 18px;">
+        <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:8px;">Daily Distractions Blocked (${trend.days} days)</div>
+        <div class="analytics-chart" role="img" aria-label="Daily distractions blocked over the last ${trend.days} days">
+          ${trend.series
+            .map((day) => {
+              const heightPct = day.count > 0 ? Math.max(8, Math.round((day.count / maxDayCount) * 100)) : 2;
+              return `<div class="analytics-col" title="${escapeHtml(day.dateKey)}: ${day.count} blocked">
+                <span class="analytics-bar-count">${day.count > 0 ? day.count : ''}</span>
+                <div class="analytics-bar-wrap">
+                  <div class="analytics-bar ${day.count === 0 ? 'empty' : ''}" style="height:${heightPct}%"></div>
+                </div>
+                <span class="analytics-bar-label">${escapeHtml(day.label)}</span>
+              </div>`;
+            })
+            .join('')}
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:0;">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:8px;">By Platform</div>
+          ${renderAnalyticsBreakdown(platforms, 'No platform blocks recorded yet.', 'amber')}
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:8px;">Top Blocked Domains</div>
+          ${renderAnalyticsBreakdown(domains, 'No domain blocks recorded yet.', 'danger')}
+        </div>
+      </div>` : `<div style="font-size:13px;color:#64748B;padding:12px 0;">No distraction blocks recorded yet. Blocks reported by aperto-daemon or the browser extension will appear here automatically.</div>`}
+    </div>`;
+}
+
 function renderDashboard() {
   const limit = Number(state.allowance.limitMinutes) || 0;
   const used = Number(state.allowance.usedMinutes) || 0;
@@ -885,24 +1093,7 @@ function renderDashboard() {
         }).join('') : `<p style="font-size:13px;color:#64748B;margin:8px 0;">No goals yet. Open <strong>Goals &amp; Resolutions</strong> to create your first goal.</p>`}
       </div>
     </div>
-    ${daemonStatus.analytics ? `
-    <div class="card" style="margin-top:16px;">
-      <h2>Local Focus Analytics Breakdown</h2>
-      <div class="grid-2" style="margin-top:8px;">
-        <div>
-          <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:8px;">By Platform</div>
-          ${Object.entries(daemonStatus.analytics.blockedByPlatform ?? {}).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
-            `<div class="row"><span>${escapeHtml(k)}</span><span class="pill pill-amber">${Number(v)}</span></div>`
-          ).join('') || '<div style="font-size:12px;color:#64748B;">No platform blocks recorded yet.</div>'}
-        </div>
-        <div>
-          <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:8px;">Top Blocked Domains</div>
-          ${Object.entries(daemonStatus.analytics.blockedByDomain ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) =>
-            `<div class="row"><span>${escapeHtml(k)}</span><span class="pill pill-danger">${Number(v)}</span></div>`
-          ).join('') || '<div style="font-size:12px;color:#64748B;">No domain blocks recorded yet.</div>'}
-        </div>
-      </div>
-    </div>` : ''}
+    ${renderAnalyticsCard()}
   `;
 }
 
@@ -1337,6 +1528,32 @@ function render() {
 function bindEvents() {
   document.getElementById('dismissSyncErrorBtn')?.addEventListener('click', () => {
     daemonStatus.lastSyncError = null;
+    render();
+  });
+  document.querySelectorAll('[data-analytics-range]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const next = Number(el.dataset.analyticsRange);
+      if (next === 7 || next === 14) {
+        analyticsRangeDays = next;
+        render();
+      }
+    });
+  });
+  document.getElementById('refreshAnalyticsBtn')?.addEventListener('click', () => {
+    refreshAnalytics();
+  });
+  document.getElementById('exportAnalyticsCsvBtn')?.addEventListener('click', () => {
+    if (!daemonStatus.analytics) return;
+    const csv = buildAnalyticsCsv(daemonStatus.analytics);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aperto-analytics-${stamp}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    analyticsNotice = { text: `Exported aperto-analytics-${stamp}.csv locally.`, isError: false };
     render();
   });
   document.querySelectorAll('[data-milestone]').forEach((el) => {
