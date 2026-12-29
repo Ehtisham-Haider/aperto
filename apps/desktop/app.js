@@ -16,6 +16,8 @@ let daemonStatus = {
   lastActionNotice: null,
 };
 let daemonConfigCache = null;
+let editingScheduleWindowId = null;
+let backupNotice = null;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -315,6 +317,289 @@ function updateScheduleWindowMode(id, mode) {
   const firstEnabled = (state.scheduleWindows ?? []).find((w) => w.enabled) ?? state.scheduleWindows[0];
   if (firstEnabled?.id === id) state.scheduleMode = mode;
   return true;
+}
+
+function updateScheduleWindow(id, patch) {
+  const list = Array.isArray(state.scheduleWindows) ? state.scheduleWindows : [];
+  const idx = list.findIndex((w) => w.id === id);
+  if (idx === -1) return null;
+  const existing = list[idx];
+  const candidate = normalizeScheduleWindow({
+    ...existing,
+    ...patch,
+    id: existing.id,
+    enabled: typeof patch?.enabled === 'boolean' ? patch.enabled : existing.enabled,
+  });
+  if (!candidate) return null;
+  list[idx] = candidate;
+  const firstEnabled = list.find((w) => w.enabled) ?? list[0];
+  if (firstEnabled?.id === id) state.scheduleMode = candidate.mode;
+  return candidate;
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isStringArray(value) {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function validateImportedConfig(parsed) {
+  if (!isPlainObject(parsed)) {
+    return { ok: false, error: 'Config root must be a JSON object.' };
+  }
+  const recognizedKeys = [
+    'goals',
+    'tasks',
+    'youtube',
+    'instagram',
+    'blockedDomains',
+    'blockedWebsites',
+    'appRules',
+    'blockedApps',
+    'scheduleWindows',
+    'scheduleMode',
+    'allowance',
+    'commitment',
+    'streakDays',
+    'enabled',
+    'analytics',
+  ];
+  const hasRecognized = recognizedKeys.some((k) => Object.prototype.hasOwnProperty.call(parsed, k));
+  if (!hasRecognized) {
+    return { ok: false, error: 'JSON does not contain any recognized Aperto policy fields.' };
+  }
+  if ('goals' in parsed) {
+    if (!Array.isArray(parsed.goals)) return { ok: false, error: '"goals" must be an array.' };
+    for (const g of parsed.goals) {
+      if (!isPlainObject(g) || typeof g.title !== 'string' || !g.title.trim()) {
+        return { ok: false, error: 'Each goal must be an object with a non-empty string "title".' };
+      }
+      if ('milestones' in g && g.milestones !== undefined) {
+        if (!Array.isArray(g.milestones)) {
+          return { ok: false, error: 'Goal "milestones" must be an array.' };
+        }
+        for (const m of g.milestones) {
+          if (!isPlainObject(m) || typeof m.title !== 'string' || !m.title.trim()) {
+            return { ok: false, error: 'Each milestone must be an object with a non-empty string "title".' };
+          }
+        }
+      }
+    }
+  }
+  if ('tasks' in parsed) {
+    if (!Array.isArray(parsed.tasks)) return { ok: false, error: '"tasks" must be an array.' };
+    for (const t of parsed.tasks) {
+      if (!isPlainObject(t) || typeof t.title !== 'string' || !t.title.trim()) {
+        return { ok: false, error: 'Each task must be an object with a non-empty string "title".' };
+      }
+    }
+  }
+  if ('blockedDomains' in parsed && !isStringArray(parsed.blockedDomains)) {
+    return { ok: false, error: '"blockedDomains" must be an array of strings.' };
+  }
+  if ('blockedWebsites' in parsed && !isStringArray(parsed.blockedWebsites)) {
+    return { ok: false, error: '"blockedWebsites" must be an array of strings.' };
+  }
+  if ('blockedApps' in parsed && !isStringArray(parsed.blockedApps)) {
+    return { ok: false, error: '"blockedApps" must be an array of strings.' };
+  }
+  if ('appRules' in parsed) {
+    if (!Array.isArray(parsed.appRules)) return { ok: false, error: '"appRules" must be an array.' };
+    for (const r of parsed.appRules) {
+      if (!normalizeAppRule(r)) {
+        return { ok: false, error: 'Each app rule must include a non-empty "name" and "identifiers" array.' };
+      }
+    }
+  }
+  if ('scheduleWindows' in parsed) {
+    if (!Array.isArray(parsed.scheduleWindows)) {
+      return { ok: false, error: '"scheduleWindows" must be an array.' };
+    }
+    for (const w of parsed.scheduleWindows) {
+      if (!normalizeScheduleWindow(w)) {
+        return { ok: false, error: 'Each schedule window must be an object with a non-empty "name".' };
+      }
+    }
+  }
+  if ('scheduleMode' in parsed && !SCHEDULE_MODES.includes(parsed.scheduleMode)) {
+    return { ok: false, error: `"scheduleMode" must be one of: ${SCHEDULE_MODES.join(', ')}.` };
+  }
+  if ('youtube' in parsed) {
+    if (!isPlainObject(parsed.youtube)) return { ok: false, error: '"youtube" must be an object.' };
+    const ytBools = ['blockEntireSite', 'blockShorts', 'hideHomeFeed', 'hideRecommendations', 'disableAutoplay', 'allowProgramming', 'allowEducational', 'blockGaming', 'blockEntertainment'];
+    for (const key of ytBools) {
+      if (key in parsed.youtube && typeof parsed.youtube[key] !== 'boolean') {
+        return { ok: false, error: `"youtube.${key}" must be a boolean.` };
+      }
+    }
+    const ytLists = ['allowedChannels', 'blockedChannels', 'allowedKeywords', 'blockedKeywords'];
+    for (const key of ytLists) {
+      if (key in parsed.youtube && !isStringArray(parsed.youtube[key])) {
+        return { ok: false, error: `"youtube.${key}" must be an array of strings.` };
+      }
+    }
+  }
+  if ('instagram' in parsed) {
+    if (!isPlainObject(parsed.instagram)) return { ok: false, error: '"instagram" must be an object.' };
+    const igBools = ['blockEntireSite', 'blockReels', 'blockExplore', 'hideSuggested', 'hideSuggestedPosts'];
+    for (const key of igBools) {
+      if (key in parsed.instagram && typeof parsed.instagram[key] !== 'boolean') {
+        return { ok: false, error: `"instagram.${key}" must be a boolean.` };
+      }
+    }
+    const igLists = ['allowedAccounts', 'blockedAccounts'];
+    for (const key of igLists) {
+      if (key in parsed.instagram && !isStringArray(parsed.instagram[key])) {
+        return { ok: false, error: `"instagram.${key}" must be an array of strings.` };
+      }
+    }
+  }
+  if ('allowance' in parsed) {
+    if (!isPlainObject(parsed.allowance)) return { ok: false, error: '"allowance" must be an object.' };
+    const a = parsed.allowance;
+    for (const key of ['limitMinutes', 'dailyLimitMinutes']) {
+      if (key in a && (typeof a[key] !== 'number' || !Number.isFinite(a[key]) || a[key] < 0 || a[key] > 1440)) {
+        return { ok: false, error: `"allowance.${key}" must be a number between 0 and 1440.` };
+      }
+    }
+    if ('usedMinutes' in a && (typeof a.usedMinutes !== 'number' || !Number.isFinite(a.usedMinutes) || a.usedMinutes < 0)) {
+      return { ok: false, error: '"allowance.usedMinutes" must be a non-negative number.' };
+    }
+    if ('resetHour' in a && (!Number.isInteger(a.resetHour) || a.resetHour < 0 || a.resetHour > 23)) {
+      return { ok: false, error: '"allowance.resetHour" must be an integer between 0 and 23.' };
+    }
+    if ('resetMinute' in a && (!Number.isInteger(a.resetMinute) || a.resetMinute < 0 || a.resetMinute > 59)) {
+      return { ok: false, error: '"allowance.resetMinute" must be an integer between 0 and 59.' };
+    }
+    if ('resetTime' in a && (typeof a.resetTime !== 'string' || !/^\d{1,2}:\d{2}$/.test(a.resetTime.trim()))) {
+      return { ok: false, error: '"allowance.resetTime" must be formatted as HH:MM.' };
+    }
+  }
+  if ('streakDays' in parsed && (typeof parsed.streakDays !== 'number' || !Number.isFinite(parsed.streakDays) || parsed.streakDays < 0)) {
+    return { ok: false, error: '"streakDays" must be a non-negative number.' };
+  }
+  if ('commitment' in parsed && parsed.commitment !== null && !isPlainObject(parsed.commitment)) {
+    return { ok: false, error: '"commitment" must be an object or null.' };
+  }
+  return { ok: true };
+}
+
+function applyImportedConfigOffline(parsed) {
+  const check = validateImportedConfig(parsed);
+  if (!check.ok) return check;
+  if (state.commitment?.active) {
+    return {
+      ok: false,
+      error: 'Cannot overwrite configuration offline while a Commitment Lock is active.',
+    };
+  }
+  const next = structuredClone(DEFAULT_STATE);
+  next.view = state.view;
+  if (typeof parsed.streakDays === 'number') next.streakDays = Math.floor(parsed.streakDays);
+  if (Array.isArray(parsed.goals)) {
+    next.goals = parsed.goals.map((g, gi) => ({
+      id: String(g.id ?? `g-import-${gi}`),
+      title: g.title.trim(),
+      horizon: String(g.horizon ?? 'Annual Goal'),
+      category: String(g.category ?? 'custom'),
+      milestones: Array.isArray(g.milestones)
+        ? g.milestones.map((m, mi) => ({
+            id: String(m.id ?? `m-import-${gi}-${mi}`),
+            title: m.title.trim(),
+            done: Boolean(m.completed ?? m.done),
+          }))
+        : [],
+    }));
+  }
+  if (Array.isArray(parsed.tasks)) {
+    next.tasks = parsed.tasks.map((t, ti) => ({
+      id: String(t.id ?? `t-import-${ti}`),
+      goalId: String(t.goalId ?? 'g1'),
+      title: t.title.trim(),
+      cadence: String(t.cadence ?? 'daily'),
+      done: Boolean(t.completed ?? t.done),
+    }));
+  }
+  if (Array.isArray(parsed.blockedDomains)) {
+    next.blockedWebsites = parsed.blockedDomains.map((d) => String(d).trim().toLowerCase()).filter(Boolean);
+  } else if (Array.isArray(parsed.blockedWebsites)) {
+    next.blockedWebsites = parsed.blockedWebsites.map((d) => String(d).trim().toLowerCase()).filter(Boolean);
+  }
+  if (Array.isArray(parsed.appRules)) {
+    next.appRules = parsed.appRules.map((r) => normalizeAppRule(r)).filter(Boolean);
+    next.blockedApps = next.appRules
+      .filter((r) => r.decision === 'block')
+      .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
+  } else if (Array.isArray(parsed.blockedApps)) {
+    next.appRules = parseLegacyBlockedApps(parsed.blockedApps);
+    next.blockedApps = [...parsed.blockedApps];
+  }
+  if (isPlainObject(parsed.youtube)) {
+    next.youtube = {
+      ...next.youtube,
+      blockShorts: parsed.youtube.blockShorts ?? next.youtube.blockShorts,
+      hideHomeFeed: parsed.youtube.hideHomeFeed ?? next.youtube.hideHomeFeed,
+      hideRecommendations: parsed.youtube.hideRecommendations ?? next.youtube.hideRecommendations,
+      disableAutoplay: parsed.youtube.disableAutoplay ?? next.youtube.disableAutoplay,
+      allowProgramming: parsed.youtube.allowProgramming ?? next.youtube.allowProgramming,
+      blockGaming: parsed.youtube.blockGaming ?? next.youtube.blockGaming,
+      allowedChannels: Array.isArray(parsed.youtube.allowedChannels)
+        ? parsed.youtube.allowedChannels.map((s) => String(s).trim()).filter(Boolean)
+        : next.youtube.allowedChannels,
+      blockedChannels: Array.isArray(parsed.youtube.blockedChannels)
+        ? parsed.youtube.blockedChannels.map((s) => String(s).trim()).filter(Boolean)
+        : next.youtube.blockedChannels,
+      allowedKeywords: Array.isArray(parsed.youtube.allowedKeywords)
+        ? parsed.youtube.allowedKeywords.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+        : next.youtube.allowedKeywords,
+      blockedKeywords: Array.isArray(parsed.youtube.blockedKeywords)
+        ? parsed.youtube.blockedKeywords.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+        : next.youtube.blockedKeywords,
+    };
+  }
+  if (isPlainObject(parsed.instagram)) {
+    next.instagram = {
+      ...next.instagram,
+      blockReels: parsed.instagram.blockReels ?? next.instagram.blockReels,
+      blockExplore: parsed.instagram.blockExplore ?? next.instagram.blockExplore,
+      hideSuggested: parsed.instagram.hideSuggestedPosts ?? parsed.instagram.hideSuggested ?? next.instagram.hideSuggested,
+      allowedAccounts: Array.isArray(parsed.instagram.allowedAccounts)
+        ? parsed.instagram.allowedAccounts.map((s) => normalizeSocialEntry('instagram', 'allowedAccounts', s)).filter(Boolean)
+        : next.instagram.allowedAccounts,
+      blockedAccounts: Array.isArray(parsed.instagram.blockedAccounts)
+        ? parsed.instagram.blockedAccounts.map((s) => normalizeSocialEntry('instagram', 'blockedAccounts', s)).filter(Boolean)
+        : next.instagram.blockedAccounts,
+    };
+  }
+  if (Array.isArray(parsed.scheduleWindows)) {
+    next.scheduleWindows = parsed.scheduleWindows.map((w) => normalizeScheduleWindow(w)).filter(Boolean);
+    const activeWin = next.scheduleWindows.find((w) => w.enabled) ?? next.scheduleWindows[0];
+    if (activeWin?.mode) next.scheduleMode = activeWin.mode;
+  }
+  if (typeof parsed.scheduleMode === 'string' && SCHEDULE_MODES.includes(parsed.scheduleMode)) {
+    next.scheduleMode = parsed.scheduleMode;
+  }
+  if (isPlainObject(parsed.allowance)) {
+    const a = parsed.allowance;
+    next.allowance = {
+      usedMinutes: typeof a.usedMinutes === 'number' ? a.usedMinutes : next.allowance.usedMinutes,
+      limitMinutes:
+        typeof a.dailyLimitMinutes === 'number'
+          ? a.dailyLimitMinutes
+          : typeof a.limitMinutes === 'number'
+            ? a.limitMinutes
+            : next.allowance.limitMinutes,
+      resetTime:
+        typeof a.resetTime === 'string'
+          ? a.resetTime.trim()
+          : typeof a.resetHour === 'number' && typeof a.resetMinute === 'number'
+            ? `${String(a.resetHour).padStart(2, '0')}:${String(a.resetMinute).padStart(2, '0')}`
+            : next.allowance.resetTime,
+    };
+  }
+  return { ok: true, state: next };
 }
 
 const DEFAULT_STATE = {
@@ -826,24 +1111,50 @@ function renderSchedule() {
     <div class="card" style="margin-top:16px;">
       <h2>Schedule Windows</h2>
       <p style="font-size:13px;color:#475569;margin-top:0;">Define recurring focus blocks by day and time. While a Commitment Lock is active, enabled non-recreation windows cannot be removed, disabled, or downgraded to Recreation.</p>
-      ${windows.length === 0 ? '<p style="font-size:13px;color:#64748B;">No schedule windows configured yet.</p>' : windows.map((w) => `
-        <div class="row" style="gap:10px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:10px;min-width:220px;flex:1;">
-            <input type="checkbox" data-toggle-window="${escapeHtml(w.id)}" ${w.enabled ? 'checked' : ''} aria-label="Enable ${escapeHtml(w.name)}" />
-            <div>
-              <strong>${escapeHtml(w.name)}</strong>
-              <small>${escapeHtml(formatScheduleDays(w.daysOfWeek))} • ${w.allDay ? 'All day' : `${escapeHtml(formatMinutesHHMM(w.startMinute))}–${escapeHtml(formatMinutesHHMM(w.endMinute))}`}</small>
+      ${windows.length === 0 ? '<p style="font-size:13px;color:#64748B;">No schedule windows configured yet.</p>' : windows.map((w) => {
+        const isEditing = editingScheduleWindowId === w.id;
+        return `
+        <div class="row" style="gap:10px;flex-wrap:wrap;flex-direction:column;align-items:stretch;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:10px;min-width:220px;flex:1;">
+              <input type="checkbox" data-toggle-window="${escapeHtml(w.id)}" ${w.enabled ? 'checked' : ''} aria-label="Enable ${escapeHtml(w.name)}" />
+              <div>
+                <strong>${escapeHtml(w.name)}</strong>
+                <small>${escapeHtml(formatScheduleDays(w.daysOfWeek))} • ${w.allDay ? 'All day' : `${escapeHtml(formatMinutesHHMM(w.startMinute))}–${escapeHtml(formatMinutesHHMM(w.endMinute))}`}</small>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <select data-window-mode="${escapeHtml(w.id)}">
+                ${SCHEDULE_MODES.map((m) => `<option value="${m}" ${w.mode === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}
+              </select>
+              <span class="pill ${w.enabled ? (w.mode === 'recreation' ? 'pill-amber' : 'pill-teal') : 'pill-danger'}">${w.enabled ? escapeHtml(w.mode) : 'paused'}</span>
+              <button class="btn" type="button" data-edit-window="${escapeHtml(w.id)}">${isEditing ? 'Editing…' : 'Edit'}</button>
+              <button class="btn btn-danger" type="button" data-remove-window="${escapeHtml(w.id)}">Remove</button>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <select data-window-mode="${escapeHtml(w.id)}">
-              ${SCHEDULE_MODES.map((m) => `<option value="${m}" ${w.mode === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}
-            </select>
-            <span class="pill ${w.enabled ? (w.mode === 'recreation' ? 'pill-amber' : 'pill-teal') : 'pill-danger'}">${w.enabled ? escapeHtml(w.mode) : 'paused'}</span>
-            <button class="btn btn-danger" type="button" data-remove-window="${escapeHtml(w.id)}">Remove</button>
-          </div>
-        </div>
-      `).join('')}
+          ${isEditing ? `
+          <form data-edit-window-form="${escapeHtml(w.id)}" style="margin-top:8px;padding:12px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;display:flex;flex-direction:column;gap:10px;">
+            <div class="inline-form" style="flex-wrap:wrap;">
+              <input type="text" name="name" value="${escapeHtml(w.name)}" required style="min-width:180px;flex:1;" />
+              <select name="mode">
+                ${SCHEDULE_MODES.map((m) => `<option value="${m}" ${w.mode === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}
+              </select>
+              <input type="time" name="startTime" value="${escapeHtml(formatMinutesHHMM(w.startMinute))}" />
+              <input type="time" name="endTime" value="${escapeHtml(formatMinutesHHMM(w.endMinute))}" />
+              <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#475569;"><input type="checkbox" name="allDay" ${w.allDay ? 'checked' : ''} /> All day</label>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#475569;">
+                ${DAY_LABELS.map((label, idx) => `<label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" name="daysOfWeek" value="${idx}" ${w.daysOfWeek.includes(idx) ? 'checked' : ''} /> ${label}</label>`).join('')}
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn" type="button" data-cancel-edit-window>Cancel</button>
+                <button class="btn btn-teal" type="submit">Save</button>
+              </div>
+            </div>
+          </form>` : ''}
+        </div>`;
+      }).join('')}
       <form id="addScheduleWindowForm" style="margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px;display:flex;flex-direction:column;gap:10px;">
         <div class="inline-form" style="flex-wrap:wrap;">
           <input type="text" name="name" placeholder="Window name (e.g. Evening Study)" required style="min-width:180px;flex:1;" />
@@ -931,7 +1242,7 @@ function renderPrivacy() {
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;">
         <button class="btn btn-teal" id="exportConfigBtn">Export Policy JSON</button>
         <label class="btn" style="cursor:pointer;">Import Policy JSON<input type="file" id="importConfigInput" accept="application/json,.json" style="display:none;" /></label>
-        <span id="backupStatus" style="font-size:12px;color:#475569;"></span>
+        <span id="backupStatus" style="font-size:12px;color:${backupNotice?.isError ? '#DC2626' : '#0D9488'};">${backupNotice ? escapeHtml(backupNotice.text) : ''}</span>
       </div>
     </div>
   `;
@@ -1142,7 +1453,42 @@ function bindEvents() {
   });
   document.querySelectorAll('[data-remove-window]').forEach((el) => {
     el.addEventListener('click', () => {
-      if (removeScheduleWindow(el.dataset.removeWindow)) {
+      const id = el.dataset.removeWindow;
+      if (editingScheduleWindowId === id) editingScheduleWindowId = null;
+      if (removeScheduleWindow(id)) {
+        save(); render();
+      }
+    });
+  });
+  document.querySelectorAll('[data-edit-window]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.editWindow;
+      editingScheduleWindowId = editingScheduleWindowId === id ? null : id;
+      render();
+    });
+  });
+  document.querySelectorAll('[data-cancel-edit-window]').forEach((el) => {
+    el.addEventListener('click', () => {
+      editingScheduleWindowId = null;
+      render();
+    });
+  });
+  document.querySelectorAll('[data-edit-window-form]').forEach((form) => {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const id = form.dataset.editWindowForm;
+      const fd = new FormData(form);
+      const days = fd.getAll('daysOfWeek').map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
+      const updated = updateScheduleWindow(id, {
+        name: String(fd.get('name') ?? '').trim(),
+        mode: String(fd.get('mode') ?? 'study'),
+        daysOfWeek: days,
+        startMinute: parseHHMMToMinutes(fd.get('startTime'), 480),
+        endMinute: parseHHMMToMinutes(fd.get('endTime'), 720),
+        allDay: fd.get('allDay') === 'on',
+      });
+      if (updated) {
+        editingScheduleWindowId = null;
         save(); render();
       }
     });
@@ -1311,35 +1657,43 @@ function bindEvents() {
     if (status) status.textContent = 'Exported aperto-config.json locally.';
   });
   document.getElementById('importConfigInput')?.addEventListener('change', async (e) => {
-    const status = document.getElementById('backupStatus');
     const file = e.target?.files?.[0];
     if (!file) return;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
+      const check = validateImportedConfig(parsed);
+      if (!check.ok) {
+        backupNotice = { text: `Import rejected: ${check.error}`, isError: true };
+        render();
+        return;
+      }
       if (daemonStatus.connected) {
         const res = await daemonFetch('/config', { method: 'PUT', body: JSON.stringify(parsed) });
         if (!res.ok) {
-          if (status) {
-            status.textContent = res.data?.error ?? 'Import rejected by aperto-daemon.';
-            status.style.color = '#DC2626';
-          }
+          backupNotice = { text: res.data?.error ?? 'Import rejected by aperto-daemon.', isError: true };
+          render();
           return;
         }
+        backupNotice = { text: 'Config imported and verified by aperto-daemon.', isError: false };
         await probeDaemon();
-        if (status) {
-          status.textContent = 'Config imported and verified by aperto-daemon.';
-          status.style.color = '#0D9488';
-        }
       } else {
-        state = { ...structuredClone(DEFAULT_STATE), ...parsed };
-        saveLocalOnly(); render();
+        const applied = applyImportedConfigOffline(parsed);
+        if (!applied.ok) {
+          backupNotice = { text: `Import rejected: ${applied.error}`, isError: true };
+          render();
+          return;
+        }
+        state = applied.state;
+        backupNotice = { text: 'Policy JSON validated and imported locally.', isError: false };
+        saveLocalOnly();
+        render();
       }
     } catch {
-      if (status) {
-        status.textContent = 'Invalid JSON config file.';
-        status.style.color = '#DC2626';
-      }
+      backupNotice = { text: 'Invalid JSON config file.', isError: true };
+      render();
+    } finally {
+      if (e.target) e.target.value = '';
     }
   });
 }
