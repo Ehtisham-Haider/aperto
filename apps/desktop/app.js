@@ -511,15 +511,9 @@ function validateImportedConfig(parsed) {
   return { ok: true };
 }
 
-function applyImportedConfigOffline(parsed) {
+function normalizeImportedState(parsed) {
   const check = validateImportedConfig(parsed);
   if (!check.ok) return check;
-  if (state.commitment?.active) {
-    return {
-      ok: false,
-      error: 'Cannot overwrite configuration offline while a Commitment Lock is active.',
-    };
-  }
   const next = structuredClone(DEFAULT_STATE);
   next.view = state.view;
   if (typeof parsed.streakDays === 'number') next.streakDays = Math.floor(parsed.streakDays);
@@ -627,6 +621,24 @@ function applyImportedConfigOffline(parsed) {
   return { ok: true, state: next };
 }
 
+function applyImportedConfigOffline(parsed) {
+  const check = validateImportedConfig(parsed);
+  if (!check.ok) return check;
+  if (state.commitment?.active) {
+    return {
+      ok: false,
+      error: 'Cannot overwrite configuration offline while a Commitment Lock is active.',
+    };
+  }
+  return normalizeImportedState(parsed);
+}
+
+function buildDaemonPayloadFromImport(parsed) {
+  const normalized = normalizeImportedState(parsed);
+  if (!normalized.ok) return normalized;
+  return { ok: true, payload: buildDaemonPayloadFromState(normalized.state, daemonConfigCache) };
+}
+
 const DEFAULT_STATE = {
   view: 'dashboard',
   streakDays: 0,
@@ -686,28 +698,28 @@ function loadState() {
   }
 }
 
-function buildDaemonPayload() {
-  const base = daemonConfigCache ?? {};
+function buildDaemonPayloadFromState(targetState, baseCfg = daemonConfigCache) {
+  const base = baseCfg ?? {};
   const baseYt = base.youtube ?? {};
   const baseIg = base.instagram ?? {};
   const baseAllowance = base.allowance ?? {};
-  const windowsPayload = Array.isArray(state.scheduleWindows)
-    ? state.scheduleWindows.map((w) => normalizeScheduleWindow(w)).filter(Boolean)
+  const windowsPayload = Array.isArray(targetState.scheduleWindows)
+    ? targetState.scheduleWindows.map((w) => normalizeScheduleWindow(w)).filter(Boolean)
     : [];
-  const resetMatch = String(state.allowance.resetTime ?? '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  const resetMatch = String(targetState.allowance.resetTime ?? '').trim().match(/^(\d{1,2}):(\d{2})$/);
   const resetHour = resetMatch ? Number(resetMatch[1]) : (typeof baseAllowance.resetHour === 'number' ? baseAllowance.resetHour : 4);
   const resetMinute = resetMatch ? Number(resetMatch[2]) : (typeof baseAllowance.resetMinute === 'number' ? baseAllowance.resetMinute : 0);
 
   return {
     enabled: typeof base.enabled === 'boolean' ? base.enabled : true,
-    goals: state.goals.map((g) => ({
+    goals: targetState.goals.map((g) => ({
       id: g.id,
       title: g.title,
       horizon: g.horizon,
       category: g.category ?? 'custom',
       milestones: (g.milestones ?? []).map((m) => ({ id: m.id, title: m.title, completed: Boolean(m.done) })),
     })),
-    tasks: state.tasks.map((t) => ({
+    tasks: targetState.tasks.map((t) => ({
       id: t.id,
       goalId: t.goalId ?? 'g1',
       title: t.title,
@@ -716,35 +728,35 @@ function buildDaemonPayload() {
     })),
     youtube: {
       blockEntireSite: Boolean(baseYt.blockEntireSite),
-      blockShorts: Boolean(state.youtube.blockShorts),
-      hideHomeFeed: Boolean(state.youtube.hideHomeFeed),
-      hideRecommendations: Boolean(state.youtube.hideRecommendations),
-      disableAutoplay: Boolean(state.youtube.disableAutoplay),
-      blockGaming: Boolean(state.youtube.blockGaming),
+      blockShorts: Boolean(targetState.youtube.blockShorts),
+      hideHomeFeed: Boolean(targetState.youtube.hideHomeFeed),
+      hideRecommendations: Boolean(targetState.youtube.hideRecommendations),
+      disableAutoplay: Boolean(targetState.youtube.disableAutoplay),
+      blockGaming: Boolean(targetState.youtube.blockGaming),
       blockEntertainment: baseYt.blockEntertainment ?? true,
       allowEducational: baseYt.allowEducational ?? true,
-      allowProgramming: Boolean(state.youtube.allowProgramming),
-      allowedChannels: state.youtube.allowedChannels ?? [],
-      blockedChannels: state.youtube.blockedChannels ?? baseYt.blockedChannels ?? [],
-      allowedKeywords: state.youtube.allowedKeywords ?? baseYt.allowedKeywords ?? ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
-      blockedKeywords: state.youtube.blockedKeywords ?? baseYt.blockedKeywords ?? ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
+      allowProgramming: Boolean(targetState.youtube.allowProgramming),
+      allowedChannels: targetState.youtube.allowedChannels ?? [],
+      blockedChannels: targetState.youtube.blockedChannels ?? baseYt.blockedChannels ?? [],
+      allowedKeywords: targetState.youtube.allowedKeywords ?? baseYt.allowedKeywords ?? ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
+      blockedKeywords: targetState.youtube.blockedKeywords ?? baseYt.blockedKeywords ?? ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
     },
     instagram: {
       blockEntireSite: Boolean(baseIg.blockEntireSite),
-      blockReels: Boolean(state.instagram.blockReels),
-      blockExplore: Boolean(state.instagram.blockExplore),
-      hideSuggestedPosts: Boolean(state.instagram.hideSuggested),
-      blockedAccounts: state.instagram.blockedAccounts ?? baseIg.blockedAccounts ?? [],
-      allowedAccounts: state.instagram.allowedAccounts ?? baseIg.allowedAccounts ?? [],
+      blockReels: Boolean(targetState.instagram.blockReels),
+      blockExplore: Boolean(targetState.instagram.blockExplore),
+      hideSuggestedPosts: Boolean(targetState.instagram.hideSuggested),
+      blockedAccounts: targetState.instagram.blockedAccounts ?? baseIg.blockedAccounts ?? [],
+      allowedAccounts: targetState.instagram.allowedAccounts ?? baseIg.allowedAccounts ?? [],
     },
-    blockedDomains: state.blockedWebsites ?? [],
-    appRules: Array.isArray(state.appRules)
-      ? state.appRules.map((r) => normalizeAppRule(r)).filter(Boolean)
+    blockedDomains: targetState.blockedWebsites ?? [],
+    appRules: Array.isArray(targetState.appRules)
+      ? targetState.appRules.map((r) => normalizeAppRule(r)).filter(Boolean)
       : structuredClone(DEFAULT_APP_RULES),
     scheduleWindows: windowsPayload,
     allowance: {
-      dailyLimitMinutes: Number.isFinite(Number(state.allowance.limitMinutes)) ? Number(state.allowance.limitMinutes) : 120,
-      usedMinutes: Number.isFinite(Number(state.allowance.usedMinutes)) ? Number(state.allowance.usedMinutes) : 0,
+      dailyLimitMinutes: Number.isFinite(Number(targetState.allowance.limitMinutes)) ? Number(targetState.allowance.limitMinutes) : 120,
+      usedMinutes: Number.isFinite(Number(targetState.allowance.usedMinutes)) ? Number(targetState.allowance.usedMinutes) : 0,
       resetHour,
       resetMinute,
       lastResetKey: baseAllowance.lastResetKey ?? new Date().toISOString().slice(0, 10),
@@ -757,6 +769,10 @@ function buildDaemonPayload() {
       dailyCounts: {},
     },
   };
+}
+
+function buildDaemonPayload() {
+  return buildDaemonPayloadFromState(state, daemonConfigCache);
 }
 
 async function syncConfigToDaemon() {
@@ -1750,7 +1766,13 @@ function bindEvents() {
         return;
       }
       if (daemonStatus.connected) {
-        const res = await daemonFetch('/config', { method: 'PUT', body: JSON.stringify(parsed) });
+        const prepared = buildDaemonPayloadFromImport(parsed);
+        if (!prepared.ok) {
+          backupNotice = { text: `Import rejected: ${prepared.error}`, isError: true };
+          render();
+          return;
+        }
+        const res = await daemonFetch('/config', { method: 'PUT', body: JSON.stringify(prepared.payload) });
         if (!res.ok) {
           backupNotice = { text: res.data?.error ?? 'Import rejected by aperto-daemon.', isError: true };
           render();
