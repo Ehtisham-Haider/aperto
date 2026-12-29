@@ -150,13 +150,28 @@ fn is_weakening_locked_config(current: &ApertoConfig, next: &ApertoConfig) -> Op
         }
     }
     for rule in &current.app_rules {
-        if rule.decision == aperto_core::FilterDecision::Block
-            && !next
+        if rule.decision == aperto_core::FilterDecision::Block {
+            let matching = next
                 .app_rules
                 .iter()
-                .any(|r| r.id == rule.id && r.decision == aperto_core::FilterDecision::Block)
-        {
-            return Some("Commitment Lock is active. Removing blocked app rules requires a valid Ed25519 release token.");
+                .find(|r| r.id == rule.id && r.decision == aperto_core::FilterDecision::Block);
+            match matching {
+                None => {
+                    return Some("Commitment Lock is active. Removing blocked app rules requires a valid Ed25519 release token.");
+                }
+                Some(updated) => {
+                    for ident in &rule.identifiers {
+                        let low = ident.to_ascii_lowercase();
+                        if !updated
+                            .identifiers
+                            .iter()
+                            .any(|i| i.to_ascii_lowercase() == low)
+                        {
+                            return Some("Commitment Lock is active. Removing process identifiers from a blocked app rule requires a valid Ed25519 release token.");
+                        }
+                    }
+                }
+            }
         }
     }
     for window in &current.schedule_windows {
@@ -1207,5 +1222,13 @@ mod tests {
             enabled: true,
         });
         assert!(is_weakening_locked_config(&current, &added_window).is_none());
+
+        let mut narrowed_app = current.clone();
+        narrowed_app.app_rules[0].identifiers = vec!["other-app.exe".into()];
+        assert!(is_weakening_locked_config(&current, &narrowed_app).is_some());
+
+        let mut expanded_app = current.clone();
+        expanded_app.app_rules[0].identifiers.push("extra.exe".into());
+        assert!(is_weakening_locked_config(&current, &expanded_app).is_none());
     }
 }
