@@ -319,3 +319,150 @@ test('desktop manages scheduleWindows CRUD, formats days/times safely, and syncs
   assert.equal(vm.runInContext(`removeScheduleWindow('missing')`, sandbox), false);
   assert.equal(vm.runInContext(`state.scheduleWindows.length`, sandbox), 1);
 });
+
+function createDesktopSandbox() {
+  const storage = new Map();
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+  return sandbox;
+}
+
+test('desktop supports inline schedule window editing with XSS escaping', () => {
+  const sandbox = createDesktopSandbox();
+  vm.runInContext(
+    `state.scheduleWindows = [{
+      id: 'w-edit',
+      name: 'Morning Study',
+      mode: 'study',
+      daysOfWeek: [1, 2, 3, 4, 5],
+      startMinute: 480,
+      endMinute: 660,
+      allDay: false,
+      enabled: true
+    }]; state.scheduleMode = 'study';`,
+    sandbox
+  );
+
+  // Reject empty name
+  assert.equal(vm.runInContext(`updateScheduleWindow('w-edit', { name: '   ' })`, sandbox), null);
+  assert.equal(vm.runInContext(`updateScheduleWindow('missing', { name: 'Valid' })`, sandbox), null);
+
+  // Update name, mode, days, times, allDay
+  const updated = vm.runInContext(
+    `updateScheduleWindow('w-edit', {
+      name: '<img src=x> Focus',
+      mode: 'exam',
+      daysOfWeek: [0, 6],
+      startMinute: 540,
+      endMinute: 900,
+      allDay: false
+    })`,
+    sandbox
+  );
+  assert.equal(updated.name, '<img src=x> Focus');
+  assert.equal(updated.mode, 'exam');
+  assert.deepEqual(Array.from(updated.daysOfWeek), [0, 6]);
+  assert.equal(updated.startMinute, 540);
+  assert.equal(updated.endMinute, 900);
+  assert.equal(vm.runInContext(`state.scheduleMode`, sandbox), 'exam');
+
+  // Inline edit form renders safely when editingScheduleWindowId matches
+  vm.runInContext(`editingScheduleWindowId = 'w-edit'`, sandbox);
+  const html = vm.runInContext(`renderSchedule()`, sandbox);
+  assert.match(html, /data-edit-window="w-edit"/);
+  assert.match(html, /data-edit-window-form="w-edit"/);
+  assert.match(html, /data-cancel-edit-window/);
+  assert.match(html, /value="&lt;img src=x&gt; Focus"/);
+  assert.doesNotMatch(html, /<img src=x>/);
+});
+
+test('desktop validates imported policy JSON schemas and translates daemon exports offline', () => {
+  const sandbox = createDesktopSandbox();
+
+  // Reject malformed roots and unrecognized objects
+  assert.equal(vm.runInContext(`validateImportedConfig(null).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig([]).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ foo: 'bar' }).ok`, sandbox), false);
+
+  // Reject invalid field types and bounds
+  assert.equal(vm.runInContext(`validateImportedConfig({ goals: 'nope' }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ goals: [{ title: '' }] }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ goals: [{ title: 'Ok', milestones: [{}] }] }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ tasks: [{ title: 123 }] }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ blockedDomains: ['ok.com', 42] }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ appRules: [{ name: 'Bad', identifiers: [] }] }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ scheduleWindows: [{ name: '  ' }] }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ scheduleMode: 'invalid_mode' }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ youtube: { blockShorts: 'yes' } }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ instagram: { allowedAccounts: 'nasa' } }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ allowance: { dailyLimitMinutes: 2000 } }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ allowance: { resetHour: 24 } }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ allowance: { resetTime: 'bad' } }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ streakDays: -1 }).ok`, sandbox), false);
+  assert.equal(vm.runInContext(`validateImportedConfig({ commitment: 'bad' }).ok`, sandbox), false);
+
+  // Accept daemon-format export and translate cleanly offline
+  const imported = vm.runInContext(
+    `applyImportedConfigOffline({
+      goals: [{ id: 'g1', title: 'Read 24 books', horizon: '2027 Resolution', milestones: [{ id: 'm1', title: 'Book 1', completed: true }] }],
+      tasks: [{ id: 't1', goalId: 'g1', title: 'Read 30m', cadence: 'daily', completed: true }],
+      blockedDomains: ['TikTok.com'],
+      appRules: [{ id: 'app-1', name: 'Steam', identifiers: ['steam.exe'], category: 'game', decision: 'block' }],
+      youtube: { blockShorts: true, allowedChannels: ['3Blue1Brown'] },
+      instagram: { blockReels: true, hideSuggestedPosts: true, allowedAccounts: ['@NASA'] },
+      scheduleWindows: [{ id: 'w1', name: 'Focus', mode: 'work', daysOfWeek: [1,2,3,4,5], startMinute: 540, endMinute: 1020, allDay: false, enabled: true }],
+      allowance: { dailyLimitMinutes: 45, usedMinutes: 10, resetHour: 5, resetMinute: 15 }
+    })`,
+    sandbox
+  );
+  assert.equal(imported.ok, true);
+  assert.equal(imported.state.goals[0].milestones[0].done, true);
+  assert.equal(imported.state.tasks[0].done, true);
+  assert.deepEqual(Array.from(imported.state.blockedWebsites), ['tiktok.com']);
+  assert.equal(imported.state.instagram.hideSuggested, true);
+  assert.deepEqual(Array.from(imported.state.instagram.allowedAccounts), ['nasa']);
+  assert.equal(imported.state.allowance.limitMinutes, 45);
+  assert.equal(imported.state.allowance.usedMinutes, 10);
+  assert.equal(imported.state.allowance.resetTime, '05:15');
+  assert.equal(imported.state.scheduleMode, 'work');
+
+  // Refuse offline overwrite while Commitment Lock is active
+  vm.runInContext(`state.commitment.active = true`, sandbox);
+  const blocked = vm.runInContext(`applyImportedConfigOffline({ blockedDomains: [] })`, sandbox);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /Commitment Lock/);
+
+  // Escape backupNotice in Privacy view
+  vm.runInContext(`backupNotice = { text: '<b>Error</b>', isError: true }`, sandbox);
+  const privacyHtml = vm.runInContext(`renderPrivacy()`, sandbox);
+  assert.match(privacyHtml, /&lt;b&gt;Error&lt;\/b&gt;/);
+  assert.doesNotMatch(privacyHtml, /<b>Error<\/b>/);
+});
