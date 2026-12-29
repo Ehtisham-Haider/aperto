@@ -21,6 +21,11 @@ let editingAppRuleId = null;
 let backupNotice = null;
 let analyticsRangeDays = 7;
 let analyticsNotice = null;
+let goalsNotice = null;
+let mediaScanHistory = [];
+let mediaFilterExt = 'all';
+let mediaFilterQuery = '';
+let mediaSortBy = 'size_desc';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -827,7 +832,7 @@ function renderNav() {
 }
 
 function buildDailyAnalyticsSeries(dailyCounts, days = 7, referenceDate = new Date()) {
-  const safeDays = days === 14 ? 14 : 7;
+  const safeDays = days === 30 ? 30 : days === 14 ? 14 : 7;
   const counts = dailyCounts && typeof dailyCounts === 'object' ? dailyCounts : {};
   const end = new Date(Date.UTC(referenceDate.getUTCFullYear(), referenceDate.getUTCMonth(), referenceDate.getUTCDate()));
   const series = [];
@@ -1097,10 +1102,175 @@ function renderDashboard() {
   `;
 }
 
+function buildGoalProgressReview(periodDays = 7, now = new Date()) {
+  const safeDays = periodDays === 30 ? 30 : 7;
+  const periodLabel = safeDays === 30 ? 'Monthly' : 'Weekly';
+  const refDate = now instanceof Date ? now : new Date(now);
+  const generatedAt = refDate.toISOString().slice(0, 10);
+  const goals = Array.isArray(state.goals) ? state.goals : [];
+  const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+
+  let totalMilestones = 0;
+  let completedMilestones = 0;
+  const goalSummaries = goals.map((g) => {
+    const ms = Array.isArray(g.milestones) ? g.milestones : [];
+    const doneMs = ms.filter((m) => m.done).length;
+    totalMilestones += ms.length;
+    completedMilestones += doneMs;
+    const linked = tasks.filter((t) => t.goalId === g.id);
+    const linkedDone = linked.filter((t) => t.done).length;
+    return {
+      id: String(g.id ?? ''),
+      title: String(g.title ?? ''),
+      horizon: String(g.horizon ?? ''),
+      completedMilestones: doneMs,
+      totalMilestones: ms.length,
+      milestonePct: ms.length ? Math.round((doneMs / ms.length) * 100) : 0,
+      linkedTasksDone: linkedDone,
+      linkedTasksTotal: linked.length,
+    };
+  });
+
+  const completedTasks = tasks.filter((t) => t.done).length;
+  const tasksByCadence = {};
+  tasks.forEach((t) => {
+    const key = String(t.cadence || 'daily').toLowerCase();
+    if (!tasksByCadence[key]) tasksByCadence[key] = { done: 0, total: 0 };
+    tasksByCadence[key].total += 1;
+    if (t.done) tasksByCadence[key].done += 1;
+  });
+
+  let analyticsSummary = null;
+  if (daemonStatus.analytics && typeof daemonStatus.analytics === 'object') {
+    const trend = buildDailyAnalyticsSeries(daemonStatus.analytics.dailyCounts, safeDays, refDate);
+    analyticsSummary = {
+      totalBlocked: Number.isFinite(Number(daemonStatus.analytics.totalBlocked))
+        ? Math.max(0, Math.round(Number(daemonStatus.analytics.totalBlocked)))
+        : 0,
+      periodBlocked: trend.total,
+      dailyAverage: trend.average,
+      peakDay: trend.peak.count > 0 ? trend.peak : null,
+      topPlatforms: buildSortedBreakdown(daemonStatus.analytics.blockedByPlatform, 3),
+      topDomains: buildSortedBreakdown(daemonStatus.analytics.blockedByDomain, 3),
+    };
+  }
+
+  return {
+    periodDays: safeDays,
+    periodLabel,
+    generatedAt,
+    totalGoals: goals.length,
+    completedMilestones,
+    totalMilestones,
+    milestonePct: totalMilestones ? Math.round((completedMilestones / totalMilestones) * 100) : 0,
+    completedTasks,
+    totalTasks: tasks.length,
+    taskPct: tasks.length ? Math.round((completedTasks / tasks.length) * 100) : 0,
+    tasksByCadence,
+    streakDays: Number(state.streakDays) || 0,
+    allowance: {
+      usedMinutes: Number(state.allowance?.usedMinutes) || 0,
+      limitMinutes: Number(state.allowance?.limitMinutes) || 0,
+      resetTime: String(state.allowance?.resetTime ?? '04:00'),
+    },
+    commitment: {
+      active: Boolean(state.commitment?.active),
+      name: String(state.commitment?.name ?? ''),
+    },
+    goalSummaries,
+    analytics: analyticsSummary,
+  };
+}
+
+function formatGoalReviewMarkdown(review) {
+  const r = review ?? buildGoalProgressReview(7);
+  const lines = [
+    `# Aperto ${r.periodLabel} Focus & Goal Review (${r.generatedAt})`,
+    '',
+    `- **Window:** Last ${r.periodDays} days`,
+    `- **Active Streak:** ${r.streakDays} day(s)`,
+    `- **Milestones Completed:** ${r.completedMilestones} / ${r.totalMilestones} (${r.milestonePct}%)`,
+    `- **Tasks Completed:** ${r.completedTasks} / ${r.totalTasks} (${r.taskPct}%)`,
+    `- **Recreation Allowance:** ${r.allowance.usedMinutes}m / ${r.allowance.limitMinutes}m (resets ${r.allowance.resetTime})`,
+    `- **Commitment Lock:** ${r.commitment.active ? `Active (${r.commitment.name || 'Unnamed'})` : 'Not active'}`,
+    '',
+    '## Goals Progress',
+    '',
+  ];
+
+  if (!r.goalSummaries.length) {
+    lines.push('_No goals configured yet._', '');
+  } else {
+    r.goalSummaries.forEach((g) => {
+      lines.push(
+        `- **${g.title}** (${g.horizon}) — ${g.completedMilestones}/${g.totalMilestones} milestones (${g.milestonePct}%), ${g.linkedTasksDone}/${g.linkedTasksTotal} linked tasks done`
+      );
+    });
+    lines.push('');
+  }
+
+  const cadenceKeys = Object.keys(r.tasksByCadence).sort();
+  if (cadenceKeys.length) {
+    lines.push('## Tasks by Cadence', '');
+    cadenceKeys.forEach((k) => {
+      const c = r.tasksByCadence[k];
+      lines.push(`- **${k}:** ${c.done}/${c.total} completed`);
+    });
+    lines.push('');
+  }
+
+  if (r.analytics) {
+    lines.push(
+      `## Local Focus Enforcement (${r.periodDays}d)`,
+      '',
+      `- **Distractions Blocked (${r.periodDays}d):** ${r.analytics.periodBlocked}`,
+      `- **Daily Average:** ${r.analytics.dailyAverage}`,
+      `- **All-Time Total Blocked:** ${r.analytics.totalBlocked}`,
+      `- **Peak Day:** ${r.analytics.peakDay ? `${r.analytics.peakDay.dateKey} (${r.analytics.peakDay.count})` : 'None'}`
+    );
+    if (r.analytics.topPlatforms.length) {
+      lines.push(
+        `- **Top Platforms:** ${r.analytics.topPlatforms.map((p) => `${p.key} (${p.count})`).join(', ')}`
+      );
+    }
+    if (r.analytics.topDomains.length) {
+      lines.push(
+        `- **Top Domains:** ${r.analytics.topDomains.map((d) => `${d.key} (${d.count})`).join(', ')}`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push('---', '_Generated locally by Aperto. Zero cloud telemetry._', '');
+  return lines.join('\n');
+}
+
 function renderGoals() {
+  const weekly = buildGoalProgressReview(7);
   return `
     <div class="topbar">
       <div><h1>Goals &amp; Resolutions</h1><p>Tie every digital restriction to a real outcome.</p></div>
+      <div class="analytics-actions">
+        <button type="button" class="btn" data-export-review="7">Export Weekly Review (.md)</button>
+        <button type="button" class="btn" data-export-review="30">Export Monthly Review (.md)</button>
+      </div>
+    </div>
+    ${goalsNotice ? `<div class="card" style="margin-bottom:14px;padding:12px 16px;font-size:13px;color:${goalsNotice.isError ? '#DC2626' : '#0F766E'};">${escapeHtml(goalsNotice.text)}</div>` : ''}
+    <div class="card" style="margin-bottom:16px;">
+      <div class="analytics-summary" style="margin-bottom:0;">
+        <div class="analytics-stat">
+          <span class="kpi-label">Active Goals</span>
+          <strong>${weekly.totalGoals}</strong>
+        </div>
+        <div class="analytics-stat">
+          <span class="kpi-label">Milestones Done</span>
+          <strong>${weekly.completedMilestones} / ${weekly.totalMilestones} (${weekly.milestonePct}%)</strong>
+        </div>
+        <div class="analytics-stat">
+          <span class="kpi-label">Linked Tasks Done</span>
+          <strong>${weekly.completedTasks} / ${weekly.totalTasks} (${weekly.taskPct}%)</strong>
+        </div>
+      </div>
     </div>
     <div class="grid-2">
       ${state.goals.map((g) => `
@@ -1332,14 +1502,114 @@ function renderWebsites() {
         ${daemonStatus.hostsPreview ? `<pre style="margin-top:10px;padding:10px;background:#0F172A;color:#E2E8F0;border-radius:8px;font-size:11px;overflow:auto;max-height:180px;">${escapeHtml(daemonStatus.hostsPreview)}</pre>` : ''}
       </div>
     </div>
+    ${renderMediaScanCard()}
+  `;
+}
+
+function filterMediaScanFiles(files, options = {}) {
+  const list = Array.isArray(files) ? files : [];
+  const ext = String(options.extension ?? 'all').trim().toLowerCase().replace(/^\./, '');
+  const query = String(options.query ?? '').trim().toLowerCase();
+  const sortBy = String(options.sortBy ?? 'size_desc');
+
+  const filtered = list.filter((f) => {
+    const fileExt = String(f?.extension ?? '').trim().toLowerCase().replace(/^\./, '');
+    const fileName = String(f?.fileName ?? '').toLowerCase();
+    if (ext && ext !== 'all' && fileExt !== ext) return false;
+    if (query && !fileName.includes(query)) return false;
+    return true;
+  });
+
+  return [...filtered].sort((a, b) => {
+    if (sortBy === 'name_asc') {
+      return String(a?.fileName ?? '').localeCompare(String(b?.fileName ?? ''));
+    }
+    const sizeDiff = (Number(b?.sizeBytes) || 0) - (Number(a?.sizeBytes) || 0);
+    if (sizeDiff !== 0) return sizeDiff;
+    return String(a?.fileName ?? '').localeCompare(String(b?.fileName ?? ''));
+  });
+}
+
+function recordMediaScan(report) {
+  const files = Array.isArray(report?.matches) ? report.matches : [];
+  const entry = {
+    id: `scan-${Date.now()}-${mediaScanHistory.length}`,
+    scannedPath: String(report?.scannedPath ?? ''),
+    filesChecked: Number(report?.filesChecked) || 0,
+    matchCount: Number(report?.matchCount) || files.length,
+    totalSizeBytes: Number(report?.totalSizeBytes) || 0,
+    truncated: Boolean(report?.truncated),
+    timestamp: new Date().toISOString().slice(0, 19).replace('T', ' '),
+    summary: `Checked ${Number(report?.filesChecked) || 0} file(s) • ${Number(report?.matchCount) || files.length} media match(es) (${((Number(report?.totalSizeBytes) || 0) / 1048576).toFixed(1)} MB)${report?.truncated ? ' • truncated' : ''}.`,
+    files,
+  };
+  daemonStatus.mediaScan = entry;
+  mediaFilterExt = 'all';
+  mediaFilterQuery = '';
+  mediaScanHistory = [entry, ...mediaScanHistory.filter((item) => item.scannedPath !== entry.scannedPath)].slice(0, 5);
+  return entry;
+}
+
+function renderMediaScanCard() {
+  const active = daemonStatus.mediaScan;
+  const allFiles = Array.isArray(active?.files) ? active.files : [];
+  const availableExts = [...new Set(allFiles.map((f) => String(f?.extension ?? '').trim().toLowerCase().replace(/^\./, '')).filter(Boolean))].sort();
+  const visibleFiles = filterMediaScanFiles(allFiles, {
+    extension: mediaFilterExt,
+    query: mediaFilterQuery,
+    sortBy: mediaSortBy,
+  });
+  const displayLimit = 25;
+
+  return `
     <div class="card" style="margin-top:16px;">
-      <h2>Local Media Scanner (Read-Only)</h2>
-      <p style="font-size:13px;color:#475569;margin-top:0;">Inspect a local folder for video files without modifying or uploading anything.</p>
+      <div class="analytics-header">
+        <div>
+          <h2 style="margin-bottom:2px;">Local Media Scanner (Read-Only)</h2>
+          <span style="font-size:12px;color:#64748B;">Inspect a local folder for video files without modifying or uploading anything.</span>
+        </div>
+        ${mediaScanHistory.length ? `<button type="button" class="btn" id="clearMediaHistoryBtn">Clear History</button>` : ''}
+      </div>
       <form class="inline-form" id="scanMediaForm">
         <input type="text" name="mediaPath" placeholder="e.g. C:\\Users\\You\\Videos" required />
         <button class="btn btn-teal" type="submit" ${daemonStatus.connected ? '' : 'disabled'}>Scan Folder</button>
       </form>
-      ${daemonStatus.mediaScan ? `<div style="margin-top:10px;font-size:12px;color:#475569;">${escapeHtml(daemonStatus.mediaScan.summary)}</div>${daemonStatus.mediaScan.files.length ? `<div style="margin-top:8px;">${daemonStatus.mediaScan.files.map((f) => `<div class="row"><span>${escapeHtml(f.fileName)}</span><span class="pill pill-amber">${escapeHtml(f.extension)} • ${(Number(f.sizeBytes) / 1048576).toFixed(1)} MB</span></div>`).join('')}</div>` : ''}` : ''}
+      ${active ? `
+        <div style="margin-top:10px;font-size:12.5px;color:#475569;">${escapeHtml(active.summary)}</div>
+        ${active.scannedPath ? `<div style="font-size:11.5px;color:#64748B;margin-top:2px;font-family:var(--mono);">${escapeHtml(active.scannedPath)}</div>` : ''}
+        ${allFiles.length ? `
+          <div class="media-toolbar">
+            <div class="media-pills">
+              <button type="button" class="btn btn-sm ${mediaFilterExt === 'all' ? 'btn-active' : ''}" data-media-ext="all">All (${allFiles.length})</button>
+              ${availableExts.map((ext) => `<button type="button" class="btn btn-sm ${mediaFilterExt === ext ? 'btn-active' : ''}" data-media-ext="${escapeHtml(ext)}">.${escapeHtml(ext)}</button>`).join('')}
+            </div>
+            <div class="media-controls">
+              <input type="text" id="mediaFilterQueryInput" value="${escapeHtml(mediaFilterQuery)}" placeholder="Filter filenames…" style="padding:6px 10px;font-size:12.5px;" />
+              <select id="mediaSortSelect" style="padding:6px 10px;font-size:12.5px;">
+                <option value="size_desc" ${mediaSortBy === 'size_desc' ? 'selected' : ''}>Largest first</option>
+                <option value="name_asc" ${mediaSortBy === 'name_asc' ? 'selected' : ''}>Name A–Z</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:8px;">
+            ${visibleFiles.length ? visibleFiles.slice(0, displayLimit).map((f) => `<div class="row"><span>${escapeHtml(f.fileName)}</span><span class="pill pill-amber">${escapeHtml(f.extension)} • ${(Number(f.sizeBytes) / 1048576).toFixed(1)} MB</span></div>`).join('') : '<div style="font-size:12.5px;color:#64748B;padding:8px 0;">No media files match the current filter.</div>'}
+            ${visibleFiles.length > displayLimit ? `<div style="font-size:11.5px;color:#64748B;margin-top:6px;">Showing ${displayLimit} of ${visibleFiles.length} matching file(s).</div>` : ''}
+          </div>` : ''}
+      ` : ''}
+      ${mediaScanHistory.length ? `
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid #E2E8F0;">
+          <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:6px;">Recent Scans</div>
+          ${mediaScanHistory.map((h) => `
+            <div class="row" style="padding:7px 0;">
+              <div style="min-width:0;">
+                <div style="font-size:12.5px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(h.scannedPath)}</div>
+                <small>${escapeHtml(h.timestamp)} • ${h.matchCount} match(es) • ${h.filesChecked} checked</small>
+              </div>
+              <button type="button" class="btn btn-sm" data-select-media-scan="${escapeHtml(h.id)}">View</button>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -1541,6 +1811,23 @@ function bindEvents() {
   });
   document.getElementById('refreshAnalyticsBtn')?.addEventListener('click', () => {
     refreshAnalytics();
+  });
+  document.querySelectorAll('[data-export-review]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const days = Number(el.dataset.exportReview) === 30 ? 30 : 7;
+      const review = buildGoalProgressReview(days);
+      const md = formatGoalReviewMarkdown(review);
+      const fileName = `aperto-review-${days === 30 ? 'monthly' : 'weekly'}-${review.generatedAt}.md`;
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      goalsNotice = { text: `Exported ${fileName} locally.`, isError: false };
+      render();
+    });
   });
   document.getElementById('exportAnalyticsCsvBtn')?.addEventListener('click', () => {
     if (!daemonStatus.analytics) return;
@@ -1882,14 +2169,52 @@ function bindEvents() {
     if (!mediaPath) return;
     const res = await daemonFetch('/media/scan', { method: 'POST', body: JSON.stringify({ path: mediaPath, max_depth: 3 }) });
     if (res.ok && res.data?.ok && res.data?.report) {
-      const r = res.data.report;
-      daemonStatus.mediaScan = {
-        summary: `Checked ${r.filesChecked} file(s) • ${r.matchCount} media match(es) (${(Number(r.totalSizeBytes) / 1048576).toFixed(1)} MB)${r.truncated ? ' • truncated' : ''}.`,
-        files: (r.matches ?? []).slice(0, 12),
-      };
+      recordMediaScan(res.data.report);
     } else {
-      daemonStatus.mediaScan = { summary: res.data?.error ?? 'Unable to scan local media directory.', files: [] };
+      daemonStatus.mediaScan = {
+        summary: res.data?.error ?? 'Unable to scan local media directory.',
+        scannedPath: mediaPath,
+        files: [],
+      };
     }
+    render();
+  });
+  document.querySelectorAll('[data-media-ext]').forEach((el) => {
+    el.addEventListener('click', () => {
+      mediaFilterExt = String(el.dataset.mediaExt ?? 'all').toLowerCase();
+      render();
+    });
+  });
+  document.getElementById('mediaFilterQueryInput')?.addEventListener('input', (e) => {
+    mediaFilterQuery = String(e.target.value ?? '');
+    render();
+    const nextInput = document.getElementById('mediaFilterQueryInput');
+    if (nextInput && typeof nextInput.focus === 'function') {
+      nextInput.focus();
+      const len = nextInput.value.length;
+      if (typeof nextInput.setSelectionRange === 'function') nextInput.setSelectionRange(len, len);
+    }
+  });
+  document.getElementById('mediaSortSelect')?.addEventListener('change', (e) => {
+    mediaSortBy = e.target.value === 'name_asc' ? 'name_asc' : 'size_desc';
+    render();
+  });
+  document.querySelectorAll('[data-select-media-scan]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const target = mediaScanHistory.find((h) => h.id === el.dataset.selectMediaScan);
+      if (target) {
+        daemonStatus.mediaScan = target;
+        mediaFilterExt = 'all';
+        mediaFilterQuery = '';
+        render();
+      }
+    });
+  });
+  document.getElementById('clearMediaHistoryBtn')?.addEventListener('click', () => {
+    mediaScanHistory = [];
+    daemonStatus.mediaScan = null;
+    mediaFilterExt = 'all';
+    mediaFilterQuery = '';
     render();
   });
   document.getElementById('activateCommitmentForm')?.addEventListener('submit', async (e) => {
