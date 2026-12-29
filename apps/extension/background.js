@@ -3,6 +3,26 @@ const DAEMON_SCHEDULE_URL = 'http://127.0.0.1:47321/api/v1/schedule';
 const DAEMON_ANALYTICS_URL = 'http://127.0.0.1:47321/api/v1/analytics/event';
 const SYNC_ALARM = 'aperto-daemon-sync';
 
+function todayKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeDailyCounter(settings, today = todayKey()) {
+  if (settings?.blockedDate === today) {
+    return {
+      blockedDate: today,
+      blockedTodayCount: Number.isFinite(settings?.blockedTodayCount) ? Math.max(0, settings.blockedTodayCount) : 0,
+    };
+  }
+  return {
+    blockedDate: today,
+    blockedTodayCount: 0,
+  };
+}
+
 const DEFAULT_SETTINGS = {
   enabled: true,
   daemonConnected: false,
@@ -22,8 +42,11 @@ const DEFAULT_SETTINGS = {
     blockReels: true,
     blockExplore: true,
     hideSuggested: true,
+    allowedAccounts: [],
+    blockedAccounts: [],
   },
   blockedDomains: ['tiktok.com', 'twitch.tv', 'netflix.com', 'facebook.com'],
+  blockedDate: todayKey(),
   blockedTodayCount: 0,
 };
 
@@ -41,8 +64,10 @@ async function syncFromDaemon() {
       const schedRes = await fetch(DAEMON_SCHEDULE_URL, { signal: AbortSignal.timeout(1000) });
       if (schedRes.ok) schedule = await schedRes.json();
     } catch { /* keep prior schedule state */ }
+    const counter = normalizeDailyCounter(existing);
     const merged = {
       ...existing,
+      ...counter,
       enabled: typeof remote.enabled === 'boolean' ? remote.enabled : existing.enabled,
       youtube: { ...existing.youtube, ...(remote.youtube ?? {}) },
       instagram: { ...existing.instagram, ...(remote.instagram ?? {}) },
@@ -57,7 +82,8 @@ async function syncFromDaemon() {
   } catch {
     // Offline-first: keep existing local enforcement settings uninterrupted.
     const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
-    await chrome.storage.local.set({ apertoSettings: { ...existing, daemonConnected: false } });
+    const counter = normalizeDailyCounter(existing);
+    await chrome.storage.local.set({ apertoSettings: { ...existing, ...counter, daemonConnected: false } });
     return { ok: false, daemonConnected: false };
   }
 }
@@ -97,7 +123,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'APERTO_INCREMENT_BLOCKED') {
     chrome.storage.local.get('apertoSettings').then(async (data) => {
       const settings = data.apertoSettings ?? DEFAULT_SETTINGS;
-      const updated = { ...settings, blockedTodayCount: (settings.blockedTodayCount ?? 0) + 1 };
+      const counter = normalizeDailyCounter(settings);
+      const updated = {
+        ...settings,
+        blockedDate: counter.blockedDate,
+        blockedTodayCount: counter.blockedTodayCount + 1,
+      };
       await chrome.storage.local.set({ apertoSettings: updated });
       const rawUrl = sender?.tab?.url ?? message?.url ?? '';
       let domain = message?.domain ?? '';
