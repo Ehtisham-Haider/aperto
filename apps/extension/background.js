@@ -50,28 +50,55 @@ const DEFAULT_SETTINGS = {
   blockedTodayCount: 0,
 };
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 1500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function mergeStringList(remoteList, fallbackList) {
+  return Array.isArray(remoteList)
+    ? remoteList.map((item) => String(item ?? '').trim()).filter(Boolean)
+    : (Array.isArray(fallbackList) ? fallbackList : []);
+}
+
 async function syncFromDaemon() {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
-    const res = await fetch(DAEMON_POLICY_URL, { signal: controller.signal });
-    clearTimeout(timer);
+    const res = await fetchWithTimeout(DAEMON_POLICY_URL, {}, 1500);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const remote = await res.json();
     const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
     let schedule = existing.schedule ?? null;
     try {
-      const schedRes = await fetch(DAEMON_SCHEDULE_URL, { signal: AbortSignal.timeout(1000) });
+      const schedRes = await fetchWithTimeout(DAEMON_SCHEDULE_URL, {}, 1000);
       if (schedRes.ok) schedule = await schedRes.json();
     } catch { /* keep prior schedule state */ }
     const counter = normalizeDailyCounter(existing);
+    const remoteYt = remote.youtube && typeof remote.youtube === 'object' ? remote.youtube : {};
+    const remoteIg = remote.instagram && typeof remote.instagram === 'object' ? remote.instagram : {};
     const merged = {
       ...existing,
       ...counter,
       enabled: typeof remote.enabled === 'boolean' ? remote.enabled : existing.enabled,
-      youtube: { ...existing.youtube, ...(remote.youtube ?? {}) },
-      instagram: { ...existing.instagram, ...(remote.instagram ?? {}) },
-      blockedDomains: Array.isArray(remote.blockedDomains) ? remote.blockedDomains : existing.blockedDomains,
+      youtube: {
+        ...existing.youtube,
+        ...remoteYt,
+        allowedChannels: mergeStringList(remoteYt.allowedChannels, existing.youtube?.allowedChannels),
+        blockedChannels: mergeStringList(remoteYt.blockedChannels, existing.youtube?.blockedChannels),
+        allowedKeywords: mergeStringList(remoteYt.allowedKeywords, existing.youtube?.allowedKeywords),
+        blockedKeywords: mergeStringList(remoteYt.blockedKeywords, existing.youtube?.blockedKeywords),
+      },
+      instagram: {
+        ...existing.instagram,
+        ...remoteIg,
+        allowedAccounts: mergeStringList(remoteIg.allowedAccounts, existing.instagram?.allowedAccounts),
+        blockedAccounts: mergeStringList(remoteIg.blockedAccounts, existing.instagram?.blockedAccounts),
+      },
+      blockedDomains: mergeStringList(remote.blockedDomains, existing.blockedDomains),
       commitmentLocked: Boolean(remote.commitmentLocked),
       schedule,
       daemonConnected: true,
@@ -105,15 +132,15 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 
 async function reportBlockedEvent(platform, domain) {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1000);
-    await fetch(DAEMON_ANALYTICS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ platform: platform ?? 'browser', domain: domain ?? '' }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
+    await fetchWithTimeout(
+      DAEMON_ANALYTICS_URL,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: platform ?? 'browser', domain: domain ?? '' }),
+      },
+      1000
+    );
   } catch {
     // Offline-first: local storage count is already incremented.
   }

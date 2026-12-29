@@ -21,6 +21,7 @@ function createFakeDom(url, settings) {
       children: [],
       append(...nodes) { this.children.push(...nodes); },
       appendChild(node) {
+        this.children.push(node);
         if (node.id) elements.set(node.id, node);
         appended.push(node);
         return node;
@@ -344,4 +345,87 @@ test('background.js resets blockedTodayCount on calendar day rollover', async ()
   assert.equal(stored.blockedTodayCount, 1);
   assert.match(stored.blockedDate, /^\d{4}-\d{2}-\d{2}$/);
   assert.notEqual(stored.blockedDate, '2020-01-01');
+});
+
+test('content-youtube.js watch-page filtering enforces @handle blocklists, allowlist overrides, and allowedKeywords', async () => {
+  const code = fs.readFileSync(path.join(root, 'content-youtube.js'), 'utf8');
+
+  async function runWatchCase({ title, channelName, channelHref = '', youtube }) {
+    const { sandbox, elements, messages } = createFakeDom('https://www.youtube.com/watch?v=test123', {
+      enabled: true,
+      youtube,
+    });
+    sandbox.document.querySelector = (sel) => {
+      if (sel.includes('h1')) return { textContent: title };
+      if (sel.includes('channel-name')) {
+        return {
+          textContent: channelName,
+          href: channelHref,
+          getAttribute: (attr) => (attr === 'href' ? channelHref : null),
+        };
+      }
+      return null;
+    };
+    vm.runInNewContext(code, sandbox);
+    await new Promise((r) => setImmediate(r));
+    return {
+      blocked: elements.has('aperto-focus-overlay'),
+      overlayHeading: elements.get('aperto-focus-overlay')?.children?.[0]?.children?.[1]?.textContent ?? null,
+      messages,
+    };
+  }
+
+  const basePolicy = {
+    blockShorts: true,
+    hideHomeFeed: true,
+    hideRecommendations: true,
+    disableAutoplay: false,
+    blockedChannels: ['@distractiontv'],
+    allowedChannels: ['MIT OpenCourseWare'],
+    blockedKeywords: ['prank', 'drama'],
+    allowedKeywords: ['rust', 'tutorial'],
+  };
+
+  const blockedByHandle = await runWatchCase({
+    title: 'Rust Tutorial for Beginners',
+    channelName: 'Distraction TV',
+    channelHref: 'https://www.youtube.com/@DistractionTV',
+    youtube: basePolicy,
+  });
+  assert.equal(blockedByHandle.blocked, true, 'Blocked @handle must override allowedKeywords');
+  assert.equal(blockedByHandle.overlayHeading, 'Channel blocked');
+  assert.equal(blockedByHandle.messages[0]?.type, 'APERTO_INCREMENT_BLOCKED');
+
+  const allowedChannelOverride = await runWatchCase({
+    title: 'Lecture: Memory safety drama explained',
+    channelName: 'MIT OpenCourseWare',
+    channelHref: '/@mitocw',
+    youtube: basePolicy,
+  });
+  assert.equal(allowedChannelOverride.blocked, false, 'Allowlisted channel overrides blockedKeywords');
+
+  const blockedKeyword = await runWatchCase({
+    title: 'Epic Office Prank Compilation',
+    channelName: 'Random Channel',
+    channelHref: '/@random',
+    youtube: basePolicy,
+  });
+  assert.equal(blockedKeyword.blocked, true, 'Blocked keyword must filter watch page');
+  assert.equal(blockedKeyword.overlayHeading, 'Video filtered');
+
+  const allowedKeyword = await runWatchCase({
+    title: 'Deep Dive into Async Rust',
+    channelName: 'New Creator',
+    channelHref: '/@newcreator',
+    youtube: basePolicy,
+  });
+  assert.equal(allowedKeyword.blocked, false, 'Allowed keyword keeps watch page accessible');
+
+  const neutralVideo = await runWatchCase({
+    title: 'Documentary on Deep Ocean Acoustics',
+    channelName: 'Science Archive',
+    channelHref: '/@sciencearchive',
+    youtube: basePolicy,
+  });
+  assert.equal(neutralVideo.blocked, false, 'Unmatched regular watch page must stay open');
 });

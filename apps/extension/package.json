@@ -6,6 +6,6 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "node build.mjs --check",
-    "test": "node --test tests/extension.test.mjs"
+    "test": "node --test tests/extension.test.mjs tests/daemon-integration.test.mjs"
   }
 }
