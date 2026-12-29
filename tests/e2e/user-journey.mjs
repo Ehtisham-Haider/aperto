@@ -99,7 +99,19 @@ try {
   const raiseAllowance = structuredClone(cfg);
   raiseAllowance.allowance.dailyLimitMinutes += 60;
   assert.equal((await api('PUT', '/config', raiseAllowance)).status, 403);
-  console.log('PASS 4/9: locked Commitment rejects weakening (enabled, Shorts, allowance)');
+
+  const addYtAllowChannel = structuredClone(cfg);
+  addYtAllowChannel.youtube.allowedChannels.push('GamingHighlights');
+  assert.equal((await api('PUT', '/config', addYtAllowChannel)).status, 403);
+
+  const dropYtBlockedKeyword = structuredClone(cfg);
+  dropYtBlockedKeyword.youtube.blockedKeywords.pop();
+  assert.equal((await api('PUT', '/config', dropYtBlockedKeyword)).status, 403);
+
+  const addIgAllowAccount = structuredClone(cfg);
+  addIgAllowAccount.instagram.allowedAccounts.push('memes');
+  assert.equal((await api('PUT', '/config', addIgAllowAccount)).status, 403);
+  console.log('PASS 4/9: locked Commitment rejects weakening (enabled, Shorts, allowance, social lists)');
 
   // 5. Verify classification of allowed & blocked content
   const blockedUrl = await api('POST', '/classify', { url: 'https://www.youtube.com/shorts/abc123' });

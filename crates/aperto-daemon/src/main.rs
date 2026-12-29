@@ -113,6 +113,42 @@ fn is_weakening_locked_config(current: &ApertoConfig, next: &ApertoConfig) -> Op
             return Some("Commitment Lock is active. Removing blocked domains requires a valid Ed25519 release token.");
         }
     }
+    for channel in &current.youtube.blocked_channels {
+        let low = channel.to_ascii_lowercase();
+        if !next.youtube.blocked_channels.iter().any(|c| c.to_ascii_lowercase() == low) {
+            return Some("Commitment Lock is active. Removing blocked YouTube channels requires a valid Ed25519 release token.");
+        }
+    }
+    for keyword in &current.youtube.blocked_keywords {
+        let low = keyword.to_ascii_lowercase();
+        if !next.youtube.blocked_keywords.iter().any(|k| k.to_ascii_lowercase() == low) {
+            return Some("Commitment Lock is active. Removing blocked YouTube keywords requires a valid Ed25519 release token.");
+        }
+    }
+    for channel in &next.youtube.allowed_channels {
+        let low = channel.to_ascii_lowercase();
+        if !current.youtube.allowed_channels.iter().any(|c| c.to_ascii_lowercase() == low) {
+            return Some("Commitment Lock is active. Adding allowlisted YouTube channels requires a valid Ed25519 release token.");
+        }
+    }
+    for keyword in &next.youtube.allowed_keywords {
+        let low = keyword.to_ascii_lowercase();
+        if !current.youtube.allowed_keywords.iter().any(|k| k.to_ascii_lowercase() == low) {
+            return Some("Commitment Lock is active. Adding allowed YouTube keywords requires a valid Ed25519 release token.");
+        }
+    }
+    for account in &current.instagram.blocked_accounts {
+        let low = account.to_ascii_lowercase();
+        if !next.instagram.blocked_accounts.iter().any(|a| a.to_ascii_lowercase() == low) {
+            return Some("Commitment Lock is active. Removing blocked Instagram accounts requires a valid Ed25519 release token.");
+        }
+    }
+    for account in &next.instagram.allowed_accounts {
+        let low = account.to_ascii_lowercase();
+        if !current.instagram.allowed_accounts.iter().any(|a| a.to_ascii_lowercase() == low) {
+            return Some("Commitment Lock is active. Adding allowlisted Instagram accounts requires a valid Ed25519 release token.");
+        }
+    }
     for rule in &current.app_rules {
         if rule.decision == aperto_core::FilterDecision::Block
             && !next
@@ -1117,5 +1153,22 @@ mod tests {
         let mut strengthened = current.clone();
         strengthened.blocked_domains.push("reddit.com".into());
         assert!(is_weakening_locked_config(&current, &strengthened).is_none());
+
+        let mut dropped_yt_kw = current.clone();
+        dropped_yt_kw.youtube.blocked_keywords.pop();
+        assert!(is_weakening_locked_config(&current, &dropped_yt_kw).is_some());
+
+        let mut added_yt_allow = current.clone();
+        added_yt_allow.youtube.allowed_channels.push("GamingChannel".into());
+        assert!(is_weakening_locked_config(&current, &added_yt_allow).is_some());
+
+        let mut added_ig_allow = current.clone();
+        added_ig_allow.instagram.allowed_accounts.push("memes".into());
+        assert!(is_weakening_locked_config(&current, &added_ig_allow).is_some());
+
+        let mut added_yt_block = current.clone();
+        added_yt_block.youtube.blocked_channels.push("DistractionTV".into());
+        assert!(is_weakening_locked_config(&current, &added_yt_block).is_none());
+        assert!(is_weakening_locked_config(&added_yt_block, &current).is_some());
     }
 }
