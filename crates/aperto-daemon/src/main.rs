@@ -159,6 +159,18 @@ fn is_weakening_locked_config(current: &ApertoConfig, next: &ApertoConfig) -> Op
             return Some("Commitment Lock is active. Removing blocked app rules requires a valid Ed25519 release token.");
         }
     }
+    for window in &current.schedule_windows {
+        if window.enabled && window.mode != aperto_core::ScheduleMode::Recreation {
+            let preserved = next.schedule_windows.iter().any(|w| {
+                w.id == window.id
+                    && w.enabled
+                    && w.mode != aperto_core::ScheduleMode::Recreation
+            });
+            if !preserved {
+                return Some("Commitment Lock is active. Disabling, removing, or weakening an active focus schedule window requires a valid Ed25519 release token.");
+            }
+        }
+    }
     None
 }
 
@@ -1170,5 +1182,30 @@ mod tests {
         added_yt_block.youtube.blocked_channels.push("DistractionTV".into());
         assert!(is_weakening_locked_config(&current, &added_yt_block).is_none());
         assert!(is_weakening_locked_config(&added_yt_block, &current).is_some());
+
+        let mut disabled_window = current.clone();
+        disabled_window.schedule_windows[0].enabled = false;
+        assert!(is_weakening_locked_config(&current, &disabled_window).is_some());
+
+        let mut removed_window = current.clone();
+        removed_window.schedule_windows.clear();
+        assert!(is_weakening_locked_config(&current, &removed_window).is_some());
+
+        let mut downgraded_window = current.clone();
+        downgraded_window.schedule_windows[0].mode = aperto_core::ScheduleMode::Recreation;
+        assert!(is_weakening_locked_config(&current, &downgraded_window).is_some());
+
+        let mut added_window = current.clone();
+        added_window.schedule_windows.push(aperto_core::ScheduleWindow {
+            id: "w-evening".into(),
+            name: "Evening Study".into(),
+            mode: aperto_core::ScheduleMode::Focus,
+            days_of_week: vec![1, 2, 3, 4, 5],
+            start_minute: 1080,
+            end_minute: 1200,
+            all_day: false,
+            enabled: true,
+        });
+        assert!(is_weakening_locked_config(&current, &added_window).is_none());
     }
 }

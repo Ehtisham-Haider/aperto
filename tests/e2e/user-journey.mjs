@@ -111,7 +111,15 @@ try {
   const addIgAllowAccount = structuredClone(cfg);
   addIgAllowAccount.instagram.allowedAccounts.push('memes');
   assert.equal((await api('PUT', '/config', addIgAllowAccount)).status, 403);
-  console.log('PASS 4/9: locked Commitment rejects weakening (enabled, Shorts, allowance, social lists)');
+
+  const disableWindow = structuredClone(cfg);
+  disableWindow.scheduleWindows[0].enabled = false;
+  assert.equal((await api('PUT', '/config', disableWindow)).status, 403);
+
+  const downgradeWindow = structuredClone(cfg);
+  downgradeWindow.scheduleWindows[0].mode = 'recreation';
+  assert.equal((await api('PUT', '/config', downgradeWindow)).status, 403);
+  console.log('PASS 4/9: locked Commitment rejects weakening (enabled, Shorts, allowance, social lists, schedule windows)');
 
   // 5. Verify classification of allowed & blocked content
   const blockedUrl = await api('POST', '/classify', { url: 'https://www.youtube.com/shorts/abc123' });

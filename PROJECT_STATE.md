@@ -14,7 +14,7 @@
 
 1. **Core Engine & Daemon (`packages/core`, `crates/aperto-core`, `crates/aperto-daemon`)**
    - Selective YouTube/Instagram filtering, website categorization, offline scheduler & daily recreation allowance, Ed25519 Commitment Lock with single-use replay-protected release tokens.
-   - Hardened `is_weakening_locked_config()` preventing disabling YouTube/Instagram flags, increasing daily allowance, resetting used minutes, removing blocked YouTube channels/keywords or Instagram accounts, or adding new allowlisted YouTube channels/keywords or Instagram accounts while locked.
+   - Hardened `is_weakening_locked_config()` preventing disabling YouTube/Instagram flags, increasing daily allowance, resetting used minutes, removing blocked YouTube channels/keywords or Instagram accounts, adding new allowlisted YouTube channels/keywords or Instagram accounts, or disabling/removing/downgrading active non-recreation `scheduleWindows` to `recreation` while locked.
    - Safe `aperto-daemon uninstall [--restore-hosts] [--purge-config] [--dry-run]` respecting active Commitment Locks.
 2. **Native Desktop Application Shell (`crates/aperto-desktop`)**
    - Zero-dependency Rust executable embedding `apps/desktop/{index.html,styles.css,app.js}`.
@@ -22,7 +22,8 @@
    - Clean first-run state (no fabricated active Commitment Lock or streak).
    - Hardened XSS escaping across all views (`goals`, `tasks`, `social`, `websites`, `commitment`), fixed daemon sync (`hideSuggestedPosts` ↔ `hideSuggested`, `saveLocalOnly()` during hydration, preserving `appRules`/`scheduleWindows`/`commitment`/`analytics`, surfacing 403 sync rejections), and added real Ed25519 Commitment Lock activation form (`POST /api/v1/commitment/activate`).
    - Added full Goals/Milestones/Tasks CRUD (delete goal, add/remove milestone, goal-linked task creation, delete task) and structured `appRules` management (add/toggle block-or-allow/remove with legacy `blockedApps` migration and daemon sync respecting Commitment Lock rejections).
-   - Added interactive, XSS-escaped Social Filters allowlist/blocklist management (`youtube.{allowedChannels,blockedChannels,allowedKeywords,blockedKeywords}`, `instagram.{allowedAccounts,blockedAccounts}`) with normalization, deduplication, and daemon round-trip sync. Verified by `apps/desktop/tests/desktop.test.mjs` (5/5).
+   - Added interactive, XSS-escaped Social Filters allowlist/blocklist management (`youtube.{allowedChannels,blockedChannels,allowedKeywords,blockedKeywords}`, `instagram.{allowedAccounts,blockedAccounts}`) with normalization, deduplication, and daemon round-trip sync.
+   - Added full Schedule Windows CRUD (`scheduleWindows[]` add/toggle/mode-edit/remove with days-of-week, start/end time, all-day toggle, and editable daily reset time `resetHour`/`resetMinute`) synced directly to `aperto-daemon`. Verified by `apps/desktop/tests/desktop.test.mjs` (6/6).
 3. **Windows Packaging (`packaging/windows/`)**
    - NSIS installer (`aperto.nsi`) generating `Aperto-Setup-windows-x64.exe` and `Aperto-Setup-windows-arm64.exe`.
    - `install.ps1` / `uninstall.ps1` with upgrade backup (`Aperto.bak`), Start Menu/Desktop shortcuts, Scheduled Task auto-start, and Commitment-Lock-aware uninstall.
