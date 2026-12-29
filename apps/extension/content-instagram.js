@@ -1,16 +1,104 @@
 (() => {
   const OVERLAY_ID = 'aperto-instagram-overlay';
+  const STYLE_ID = 'aperto-instagram-rules';
+  const RESERVED_PATHS = new Set([
+    'direct',
+    'explore',
+    'reels',
+    'reel',
+    'stories',
+    'accounts',
+    'p',
+    'tv',
+    'settings',
+    'about',
+    'developer',
+    'legal',
+    'directory',
+    'topics',
+    'locations',
+    'audio',
+    'ar',
+    'shop',
+    'challenge',
+  ]);
+
+  const FALLBACK_SETTINGS = {
+    enabled: true,
+    instagram: {
+      blockReels: true,
+      blockExplore: true,
+      hideSuggested: true,
+      allowedAccounts: [],
+      blockedAccounts: [],
+    },
+  };
 
   function getSettings() {
     return new Promise((resolve) => {
       if (!globalThis.chrome?.storage?.local) {
-        resolve({ enabled: true, instagram: { blockReels: true, blockExplore: true, hideSuggested: true } });
+        resolve(FALLBACK_SETTINGS);
         return;
       }
       chrome.storage.local.get('apertoSettings', (data) => {
-        resolve(data?.apertoSettings ?? { enabled: true, instagram: { blockReels: true, blockExplore: true, hideSuggested: true } });
+        resolve(data?.apertoSettings ?? FALLBACK_SETTINGS);
       });
     });
+  }
+
+  function normalizeHandle(value) {
+    return String(value ?? '').trim().replace(/^@+/, '').toLowerCase();
+  }
+
+  function applyCss(ig) {
+    let style = document.getElementById(STYLE_ID);
+    if (!style) {
+      style = document.createElement('style');
+      style.id = STYLE_ID;
+      (document.head || document.documentElement).appendChild(style);
+    }
+
+    const rules = [];
+    if (ig.blockReels) {
+      rules.push(`
+        a[href="/reels/"],
+        a[href^="/reels/"],
+        a[href^="/reel/"] { display: none !important; }
+      `);
+    }
+    if (ig.blockExplore) {
+      rules.push(`
+        a[href="/explore/"],
+        a[href^="/explore/"] { display: none !important; }
+      `);
+    }
+    if (ig.hideSuggested) {
+      rules.push(`
+        [aria-label="Suggested for you"],
+        [data-pagelet="SuggestedForYou"],
+        a[href*="/explore/people/"] { display: none !important; }
+      `);
+    }
+    style.textContent = rules.join('\n');
+  }
+
+  function evaluateProfilePage(ig) {
+    const segments = String(location.pathname || '').split('/').filter(Boolean);
+    if (segments.length === 0) return null;
+    const first = normalizeHandle(segments[0]);
+    if (!first || RESERVED_PATHS.has(first)) return null;
+
+    if (Array.isArray(ig.blockedAccounts)) {
+      const blocked = ig.blockedAccounts.find((a) => normalizeHandle(a) === first);
+      if (blocked) {
+        const display = `@${normalizeHandle(blocked)}`;
+        return {
+          heading: 'Account blocked',
+          body: `Posts from ${display} are blocked by your active Aperto policy. Direct Messages remain accessible.`,
+        };
+      }
+    }
+    return null;
   }
 
   function showBlock(heading, body) {
@@ -52,16 +140,24 @@
   async function enforce() {
     const settings = await getSettings();
     if (!settings?.enabled) {
+      document.getElementById(STYLE_ID)?.remove();
       document.getElementById(OVERLAY_ID)?.remove();
       return;
     }
     const ig = settings.instagram ?? {};
+    applyCss(ig);
+
     if (ig.blockReels && (location.pathname.startsWith('/reels') || location.pathname.startsWith('/reel/'))) {
       showBlock('Reels blocked', 'Instagram Reels are blocked to protect your focus. Messages and allowed profiles remain open.');
       return;
     }
     if (ig.blockExplore && location.pathname.startsWith('/explore')) {
       showBlock('Explore blocked', 'The Instagram Explore feed is hidden during active focus policies.');
+      return;
+    }
+    const profileBlock = evaluateProfilePage(ig);
+    if (profileBlock) {
+      showBlock(profileBlock.heading, profileBlock.body);
       return;
     }
     document.getElementById(OVERLAY_ID)?.remove();

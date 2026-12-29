@@ -158,3 +158,190 @@ test('content-sites.js blocks configured domains and allows others', async () =>
   await new Promise((r) => setImmediate(r));
   assert.equal(allowed.messages.length, 0);
 });
+
+test('content-instagram.js injects hideSuggested CSS, blocks blockedAccounts profiles, and leaves Stories/DMs open', async () => {
+  const code = fs.readFileSync(path.join(root, 'content-instagram.js'), 'utf8');
+
+  const blockedProfile = createFakeDom('https://www.instagram.com/distracting_account/', {
+    enabled: true,
+    instagram: {
+      blockReels: true,
+      blockExplore: true,
+      hideSuggested: true,
+      blockedAccounts: ['@Distracting_Account'],
+      allowedAccounts: [],
+    },
+  });
+  vm.runInNewContext(code, blockedProfile.sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(blockedProfile.elements.has('aperto-instagram-rules'), 'Expected CSS style element');
+  assert.ok(blockedProfile.elements.get('aperto-instagram-rules').textContent.includes('Suggested for you'));
+  assert.ok(blockedProfile.elements.has('aperto-instagram-overlay'), 'Expected blocked account overlay');
+  assert.equal(blockedProfile.messages[0]?.type, 'APERTO_INCREMENT_BLOCKED');
+
+  const stories = createFakeDom('https://www.instagram.com/stories/distracting_account/12345/', {
+    enabled: true,
+    instagram: {
+      blockReels: true,
+      blockExplore: true,
+      hideSuggested: true,
+      blockedAccounts: ['distracting_account'],
+    },
+  });
+  vm.runInNewContext(code, stories.sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(stories.elements.has('aperto-instagram-overlay'), false, 'Stories route must stay reserved/open');
+
+  const allowedProfile = createFakeDom('https://www.instagram.com/nasa/', {
+    enabled: true,
+    instagram: {
+      blockReels: true,
+      blockExplore: true,
+      hideSuggested: true,
+      blockedAccounts: ['distracting_account'],
+      allowedAccounts: ['nasa'],
+    },
+  });
+  vm.runInNewContext(code, allowedProfile.sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(allowedProfile.elements.has('aperto-instagram-overlay'), false, 'Unblocked profile must remain open');
+});
+
+test('popup.js locks active toggles under Commitment Lock, shows schedule status, and prevents weakening on save', async () => {
+  const code = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
+  assert.ok(html.includes('id="igSuggested"'));
+  assert.ok(html.includes('id="scheduleRow"'));
+
+  const nodes = new Map();
+  const makeNode = (id, isInput = false) => ({
+    id,
+    checked: false,
+    disabled: false,
+    textContent: '',
+    className: '',
+    style: { display: '' },
+    listeners: {},
+    classList: { toggle() {} },
+    addEventListener(ev, fn) { this.listeners[ev] = fn; },
+    _isInput: isInput,
+  });
+
+  class FakeHTMLInputElement {}
+  const inputIds = ['enabled', 'ytShorts', 'ytHome', 'ytRecs', 'ytAuto', 'igReels', 'igExplore', 'igSuggested'];
+  for (const id of inputIds) {
+    const n = new FakeHTMLInputElement();
+    Object.assign(n, makeNode(id, true));
+    nodes.set(id, n);
+  }
+  for (const id of ['statusDot', 'blockedCount', 'scheduleRow', 'scheduleMode', 'scheduleAllowance', 'daemonBadge', 'lockBadge', 'syncBtn']) {
+    nodes.set(id, makeNode(id, false));
+  }
+
+  let stored = {
+    enabled: true,
+    daemonConnected: true,
+    commitmentLocked: true,
+    blockedDate: '2020-01-01',
+    blockedTodayCount: 42,
+    schedule: { activeMode: 'focus', restrictionsActive: true, allowanceRemainingMinutes: 20, dailyLimitMinutes: 30 },
+    youtube: { blockShorts: true, hideHomeFeed: true, hideRecommendations: false, disableAutoplay: true },
+    instagram: { blockReels: true, blockExplore: true, hideSuggested: true },
+  };
+
+  const sandbox = {
+    HTMLInputElement: FakeHTMLInputElement,
+    document: { getElementById: (id) => nodes.get(id) ?? null },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+      },
+      runtime: { sendMessage: (_msg, cb) => cb?.({ ok: true }) },
+    },
+  };
+
+  vm.runInNewContext(code, sandbox);
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(nodes.get('blockedCount').textContent, '0', 'Stale blockedDate should display 0');
+  assert.equal(nodes.get('scheduleRow').style.display, 'flex');
+  assert.equal(nodes.get('scheduleMode').textContent, 'Mode: Focus');
+  assert.equal(nodes.get('scheduleAllowance').textContent, '20/30m left');
+  assert.equal(nodes.get('lockBadge').style.display, 'inline-block');
+
+  assert.equal(nodes.get('enabled').disabled, true);
+  assert.equal(nodes.get('ytShorts').disabled, true);
+  assert.equal(nodes.get('ytHome').disabled, true);
+  assert.equal(nodes.get('ytRecs').disabled, false, 'Unchecked filter can still be turned ON while locked');
+  assert.equal(nodes.get('igReels').disabled, true);
+  assert.equal(nodes.get('igSuggested').disabled, true);
+
+  // Attempt to bypass disabled state and turn off active locked filters.
+  nodes.get('enabled').checked = false;
+  nodes.get('ytShorts').checked = false;
+  nodes.get('igSuggested').checked = false;
+  nodes.get('ytRecs').checked = true;
+  await nodes.get('ytRecs').listeners.change();
+
+  assert.equal(stored.enabled, true, 'Commitment Lock must prevent disabling enabled');
+  assert.equal(stored.youtube.blockShorts, true, 'Commitment Lock must prevent weakening blockShorts');
+  assert.equal(stored.instagram.hideSuggested, true, 'Commitment Lock must prevent weakening hideSuggested');
+  assert.equal(stored.youtube.hideRecommendations, true, 'Commitment Lock allows tightening hideRecommendations');
+  assert.equal(nodes.get('ytRecs').disabled, true, 'Newly enabled locked toggle becomes disabled');
+});
+
+test('background.js resets blockedTodayCount on calendar day rollover', async () => {
+  const code = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+  let messageListener = null;
+  let stored = {
+    enabled: true,
+    blockedDate: '2020-01-01',
+    blockedTodayCount: 15,
+    youtube: {},
+    instagram: {},
+    blockedDomains: [],
+  };
+
+  const sandbox = {
+    console,
+    Date,
+    URL,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    fetch: async () => { throw new Error('offline'); },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+      },
+      alarms: { create() {}, onAlarm: { addListener() {} } },
+      runtime: {
+        onInstalled: { addListener() {} },
+        onMessage: { addListener: (fn) => { messageListener = fn; } },
+      },
+    },
+  };
+
+  vm.runInNewContext(code, sandbox);
+  assert.equal(typeof messageListener, 'function');
+
+  const response = await new Promise((resolve) => {
+    messageListener(
+      { type: 'APERTO_INCREMENT_BLOCKED', platform: 'instagram', domain: 'www.instagram.com' },
+      { tab: { url: 'https://www.instagram.com/reels/abc/' } },
+      resolve
+    );
+  });
+
+  assert.equal(response.ok, true);
+  assert.equal(response.count, 1, 'Expected counter to reset from 15 to 0 then increment to 1');
+  assert.equal(stored.blockedTodayCount, 1);
+  assert.match(stored.blockedDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.notEqual(stored.blockedDate, '2020-01-01');
+});
