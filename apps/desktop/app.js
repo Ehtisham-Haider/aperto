@@ -17,6 +17,7 @@ let daemonStatus = {
 };
 let daemonConfigCache = null;
 let editingScheduleWindowId = null;
+let editingAppRuleId = null;
 let backupNotice = null;
 
 function escapeHtml(value) {
@@ -209,6 +210,30 @@ function normalizeAppRule(rule) {
     category: String(rule.category ?? 'game').trim() || 'game',
     decision,
   };
+}
+
+function syncLegacyBlockedApps() {
+  state.blockedApps = (state.appRules ?? [])
+    .filter((r) => r.decision === 'block')
+    .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
+}
+
+function updateAppRule(id, patch) {
+  const list = Array.isArray(state.appRules) ? state.appRules : [];
+  const idx = list.findIndex((r) => r.id === id);
+  if (idx === -1) return false;
+  const current = list[idx];
+  const updated = normalizeAppRule({
+    ...current,
+    ...patch,
+    id: current.id,
+  });
+  if (!updated) return false;
+  const next = list.slice();
+  next[idx] = updated;
+  state.appRules = next;
+  syncLegacyBlockedApps();
+  return true;
 }
 
 function parseLegacyBlockedApps(list) {
@@ -1033,20 +1058,47 @@ function renderWebsites() {
       </div>
       <div class="card">
         <h2>Restricted Applications &amp; Games</h2>
-        ${(state.appRules ?? []).map((r) => `
-          <div class="row">
-            <div>
-              <span>${escapeHtml(r.name)}</span>
-              <small>${escapeHtml(r.identifiers.join(', '))} • ${escapeHtml(r.category)}</small>
+        ${(state.appRules ?? []).map((r) => {
+          const isEditing = editingAppRuleId === r.id;
+          return `
+          <div class="row" style="gap:8px;flex-direction:column;align-items:stretch;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <span>${escapeHtml(r.name)}</span>
+                <small>${escapeHtml(r.identifiers.join(', '))} • ${escapeHtml(r.category)}</small>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button class="btn ${r.decision === 'block' ? 'btn-danger' : ''}" data-toggle-app-rule="${escapeHtml(r.id)}" title="Toggle block/allow">
+                  ${escapeHtml(r.decision)}
+                </button>
+                <button class="btn" type="button" data-edit-app-rule="${escapeHtml(r.id)}">${isEditing ? 'Editing…' : 'Edit'}</button>
+                <button class="btn" data-remove-app-rule="${escapeHtml(r.id)}" title="Remove app rule">Remove</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <button class="btn ${r.decision === 'block' ? 'btn-danger' : ''}" data-toggle-app-rule="${escapeHtml(r.id)}" title="Toggle block/allow">
-                ${escapeHtml(r.decision)}
-              </button>
-              <button class="btn" data-remove-app-rule="${escapeHtml(r.id)}" title="Remove app rule">Remove</button>
-            </div>
-          </div>
-        `).join('') || '<div style="font-size:12.5px;color:#64748B;padding:6px 0;">No app rules configured yet.</div>'}
+            ${isEditing ? `
+            <form data-edit-app-rule-form="${escapeHtml(r.id)}" style="padding:10px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;display:flex;flex-direction:column;gap:8px;">
+              <div class="inline-form" style="flex-wrap:wrap;">
+                <input type="text" name="name" value="${escapeHtml(r.name)}" placeholder="App name" required style="min-width:140px;flex:1;" />
+                <input type="text" name="identifiers" value="${escapeHtml(r.identifiers.join(', '))}" placeholder="Process name(s), comma-separated" required style="min-width:180px;flex:1;" />
+                <select name="category">
+                  <option value="game" ${r.category === 'game' ? 'selected' : ''}>Game</option>
+                  <option value="social" ${r.category === 'social' ? 'selected' : ''}>Social</option>
+                  <option value="media" ${r.category === 'media' ? 'selected' : ''}>Media</option>
+                  <option value="other" ${r.category === 'other' ? 'selected' : ''}>Other</option>
+                </select>
+                <select name="decision">
+                  <option value="block" ${r.decision === 'block' ? 'selected' : ''}>Block</option>
+                  <option value="friction" ${r.decision === 'friction' ? 'selected' : ''}>Friction</option>
+                  <option value="allow" ${r.decision === 'allow' ? 'selected' : ''}>Allow</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <button class="btn" type="button" data-cancel-edit-app-rule>Cancel</button>
+                <button class="btn btn-teal" type="submit">Save</button>
+              </div>
+            </form>` : ''}
+          </div>`;
+        }).join('') || '<div style="font-size:12.5px;color:#64748B;padding:6px 0;">No app rules configured yet.</div>'}
         <form class="inline-form" id="addAppRuleForm">
           <input type="text" name="name" placeholder="App name (e.g. Discord)" required />
           <input type="text" name="identifiers" placeholder="Process name(s), e.g. discord.exe, discord" required />
@@ -1356,18 +1408,47 @@ function bindEvents() {
       const rule = (state.appRules ?? []).find((r) => r.id === el.dataset.toggleAppRule);
       if (!rule) return;
       rule.decision = rule.decision === 'block' ? 'allow' : 'block';
-      state.blockedApps = state.appRules
-        .filter((r) => r.decision === 'block')
-        .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
+      syncLegacyBlockedApps();
       save(); render();
+    });
+  });
+  document.querySelectorAll('[data-edit-app-rule]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.editAppRule;
+      editingAppRuleId = editingAppRuleId === id ? null : id;
+      render();
+    });
+  });
+  document.querySelectorAll('[data-cancel-edit-app-rule]').forEach((el) => {
+    el.addEventListener('click', () => {
+      editingAppRuleId = null;
+      render();
+    });
+  });
+  document.querySelectorAll('[data-edit-app-rule-form]').forEach((form) => {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const id = form.dataset.editAppRuleForm;
+      const fd = new FormData(form);
+      const name = String(fd.get('name') ?? '').trim();
+      const identifiers = String(fd.get('identifiers') ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const category = String(fd.get('category') ?? 'other');
+      const decision = String(fd.get('decision') ?? 'block');
+      if (updateAppRule(id, { name, identifiers, category, decision })) {
+        editingAppRuleId = null;
+        save(); render();
+      }
     });
   });
   document.querySelectorAll('[data-remove-app-rule]').forEach((el) => {
     el.addEventListener('click', () => {
-      state.appRules = (state.appRules ?? []).filter((r) => r.id !== el.dataset.removeAppRule);
-      state.blockedApps = state.appRules
-        .filter((r) => r.decision === 'block')
-        .map((r) => `${r.identifiers.join(', ')} (${r.name})`);
+      const id = el.dataset.removeAppRule;
+      if (editingAppRuleId === id) editingAppRuleId = null;
+      state.appRules = (state.appRules ?? []).filter((r) => r.id !== id);
+      syncLegacyBlockedApps();
       save(); render();
     });
   });

@@ -466,3 +466,75 @@ test('desktop validates imported policy JSON schemas and translates daemon expor
   assert.match(privacyHtml, /&lt;b&gt;Error&lt;\/b&gt;/);
   assert.doesNotMatch(privacyHtml, /<b>Error<\/b>/);
 });
+
+test('desktop supports inline app-rule editing with validation, daemon sync, and XSS escaping', () => {
+  const storage = new Map();
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  vm.runInContext(
+    `state.appRules = [{ id: 'app-1', name: 'Discord', identifiers: ['discord.exe'], category: 'social', decision: 'block' }];`,
+    sandbox
+  );
+
+  // Valid update succeeds and preserves id + syncs legacy blockedApps
+  const ok = vm.runInContext(
+    `updateAppRule('app-1', { name: 'Discord <script>', identifiers: ['discord.exe', 'discordptb.exe'], category: 'social', decision: 'block' })`,
+    sandbox
+  );
+  assert.equal(ok, true);
+  const rule = vm.runInContext(`state.appRules[0]`, sandbox);
+  assert.equal(rule.id, 'app-1');
+  assert.equal(rule.name, 'Discord <script>');
+  assert.deepEqual(Array.from(rule.identifiers), ['discord.exe', 'discordptb.exe']);
+
+  const legacy = vm.runInContext(`state.blockedApps`, sandbox);
+  assert.deepEqual(Array.from(legacy), ['discord.exe, discordptb.exe (Discord <script>)']);
+
+  // Daemon payload carries updated appRule
+  const payload = vm.runInContext(`buildDaemonPayload()`, sandbox);
+  assert.equal(payload.appRules[0].name, 'Discord <script>');
+  assert.deepEqual(Array.from(payload.appRules[0].identifiers), ['discord.exe', 'discordptb.exe']);
+
+  // Invalid edits rejected
+  assert.equal(vm.runInContext(`updateAppRule('missing', { name: 'X', identifiers: ['x.exe'] })`, sandbox), false);
+  assert.equal(vm.runInContext(`updateAppRule('app-1', { name: '   ', identifiers: ['x.exe'] })`, sandbox), false);
+  assert.equal(vm.runInContext(`updateAppRule('app-1', { name: 'Valid', identifiers: [] })`, sandbox), false);
+
+  // Inline edit form renders with XSS escaping
+  vm.runInContext(`editingAppRuleId = 'app-1'`, sandbox);
+  const html = vm.runInContext(`renderWebsites()`, sandbox);
+  assert.match(html, /data-edit-app-rule-form="app-1"/);
+  assert.match(html, /value="Discord &lt;script&gt;"/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /value="discord\.exe, discordptb\.exe"/);
+  assert.match(html, /data-cancel-edit-app-rule/);
+});
