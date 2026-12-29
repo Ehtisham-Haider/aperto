@@ -214,3 +214,108 @@ test('desktop manages YouTube/Instagram allowlist and blocklist entries safely a
   assert.match(socialHtml, /&lt;img src=x&gt;/);
   assert.doesNotMatch(socialHtml, /<img src=x>/);
 });
+
+test('desktop manages scheduleWindows CRUD, formats days/times safely, and syncs them with resetTime', () => {
+  const storage = new Map();
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  // Pure formatting/parsing helpers
+  assert.equal(vm.runInContext(`formatMinutesHHMM(480)`, sandbox), '08:00');
+  assert.equal(vm.runInContext(`formatMinutesHHMM(1439)`, sandbox), '23:59');
+  assert.equal(vm.runInContext(`parseHHMMToMinutes('14:30', 0)`, sandbox), 870);
+  assert.equal(vm.runInContext(`parseHHMMToMinutes('bad', 60)`, sandbox), 60);
+  assert.equal(vm.runInContext(`formatScheduleDays([1,2,3,4,5])`, sandbox), 'Mon–Fri');
+  assert.equal(vm.runInContext(`formatScheduleDays([0,6])`, sandbox), 'Weekends');
+  assert.equal(vm.runInContext(`formatScheduleDays([0,1,2,3,4,5,6])`, sandbox), 'Every day');
+
+  // Hydrate from daemon
+  vm.runInContext(
+    `hydrateStateFromDaemon({
+      scheduleWindows: [
+        {
+          id: 'w-morning',
+          name: 'Morning Deep Work',
+          mode: 'exam',
+          daysOfWeek: [1, 2, 3, 4, 5],
+          startMinute: 480,
+          endMinute: 660,
+          allDay: false,
+          enabled: true
+        }
+      ],
+      allowance: { dailyLimitMinutes: 90, usedMinutes: 15, resetHour: 5, resetMinute: 30 }
+    }, false)`,
+    sandbox
+  );
+  assert.equal(vm.runInContext(`state.scheduleMode`, sandbox), 'exam');
+  assert.equal(vm.runInContext(`state.allowance.resetTime`, sandbox), '05:30');
+
+  // Add, toggle, update mode, remove
+  assert.equal(vm.runInContext(`addScheduleWindow({ name: '   ' })`, sandbox), null);
+  const added = vm.runInContext(
+    `addScheduleWindow({
+      id: 'w-xss',
+      name: '<script>alert(1)</script>',
+      mode: 'focus',
+      daysOfWeek: [0, 6],
+      startMinute: 600,
+      endMinute: 900,
+      allDay: false,
+      enabled: true
+    })`,
+    sandbox
+  );
+  assert.equal(added.id, 'w-xss');
+  assert.equal(vm.runInContext(`toggleScheduleWindow('w-xss')`, sandbox), true);
+  assert.equal(vm.runInContext(`state.scheduleWindows.find(w => w.id === 'w-xss').enabled`, sandbox), false);
+  assert.equal(vm.runInContext(`updateScheduleWindowMode('w-morning', 'work')`, sandbox), true);
+  assert.equal(vm.runInContext(`state.scheduleMode`, sandbox), 'work');
+
+  vm.runInContext(`state.allowance.resetTime = '06:45'`, sandbox);
+  const payload = vm.runInContext(`buildDaemonPayload()`, sandbox);
+  assert.equal(payload.scheduleWindows.length, 2);
+  assert.equal(payload.scheduleWindows[0].mode, 'work');
+  assert.equal(payload.scheduleWindows[1].enabled, false);
+  assert.equal(payload.allowance.resetHour, 6);
+  assert.equal(payload.allowance.resetMinute, 45);
+
+  // XSS escaping in rendered schedule view
+  const html = vm.runInContext(`renderSchedule()`, sandbox);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  assert.match(html, /id="addScheduleWindowForm"/);
+  assert.match(html, /id="resetTimeInput"/);
+
+  assert.equal(vm.runInContext(`removeScheduleWindow('w-xss')`, sandbox), true);
+  assert.equal(vm.runInContext(`removeScheduleWindow('missing')`, sandbox), false);
+  assert.equal(vm.runInContext(`state.scheduleWindows.length`, sandbox), 1);
+});

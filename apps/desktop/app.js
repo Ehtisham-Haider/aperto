@@ -116,8 +116,12 @@ function hydrateStateFromDaemon(cfg, lockedFlag) {
         : state.instagram.blockedAccounts,
     };
   }
-  if (Array.isArray(cfg.scheduleWindows) && cfg.scheduleWindows.length > 0 && cfg.scheduleWindows[0].mode) {
-    state.scheduleMode = cfg.scheduleWindows[0].mode;
+  if (Array.isArray(cfg.scheduleWindows)) {
+    state.scheduleWindows = cfg.scheduleWindows.map((w) => normalizeScheduleWindow(w)).filter(Boolean);
+    const activeWin = state.scheduleWindows.find((w) => w.enabled) ?? state.scheduleWindows[0];
+    if (activeWin?.mode) {
+      state.scheduleMode = activeWin.mode;
+    }
   }
   if (cfg.allowance) {
     state.allowance.usedMinutes = cfg.allowance.usedMinutes ?? state.allowance.usedMinutes;
@@ -220,6 +224,99 @@ function parseLegacyBlockedApps(list) {
     .filter(Boolean);
 }
 
+const SCHEDULE_MODES = ['focus', 'study', 'exam', 'work', 'custom', 'recreation'];
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DEFAULT_SCHEDULE_WINDOWS = [
+  {
+    id: 'w-focus',
+    name: 'Deep Focus Morning',
+    mode: 'study',
+    daysOfWeek: [1, 2, 3, 4, 5],
+    startMinute: 480,
+    endMinute: 720,
+    allDay: false,
+    enabled: true,
+  },
+];
+
+function formatMinutesHHMM(minutes) {
+  const m = Math.max(0, Math.min(1439, Math.round(Number(minutes) || 0)));
+  const hh = String(Math.floor(m / 60)).padStart(2, '0');
+  const mm = String(m % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function parseHHMMToMinutes(value, fallback = 480) {
+  const m = String(value ?? '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallback;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return fallback;
+  return hh * 60 + mm;
+}
+
+function formatScheduleDays(days) {
+  const norm = [...new Set((Array.isArray(days) ? days : []).map(Number).filter((d) => d >= 0 && d <= 6))].sort((a, b) => a - b);
+  if (norm.length === 7) return 'Every day';
+  if (norm.length === 5 && norm.every((d, i) => d === i + 1)) return 'Mon–Fri';
+  if (norm.length === 2 && norm[0] === 0 && norm[1] === 6) return 'Weekends';
+  return norm.map((d) => DAY_LABELS[d]).join(', ') || 'No days';
+}
+
+function normalizeScheduleWindow(win) {
+  if (!win || typeof win !== 'object') return null;
+  const name = String(win.name ?? '').trim();
+  if (!name) return null;
+  const mode = SCHEDULE_MODES.includes(win.mode) ? win.mode : 'study';
+  const rawDays = Array.isArray(win.daysOfWeek) ? win.daysOfWeek : [];
+  const daysOfWeek = [...new Set(rawDays.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b);
+  const allDay = Boolean(win.allDay);
+  const startMinute = allDay ? 0 : Math.max(0, Math.min(1439, Math.round(Number(win.startMinute ?? 480))));
+  const endMinute = allDay ? 1439 : Math.max(0, Math.min(1439, Math.round(Number(win.endMinute ?? 720))));
+  return {
+    id: String(win.id ?? 'w-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6)),
+    name,
+    mode,
+    daysOfWeek: daysOfWeek.length > 0 ? daysOfWeek : [1, 2, 3, 4, 5],
+    startMinute,
+    endMinute,
+    allDay,
+    enabled: typeof win.enabled === 'boolean' ? win.enabled : true,
+  };
+}
+
+function addScheduleWindow(raw) {
+  const win = normalizeScheduleWindow(raw);
+  if (!win) return null;
+  state.scheduleWindows = [...(Array.isArray(state.scheduleWindows) ? state.scheduleWindows : []), win];
+  return win;
+}
+
+function toggleScheduleWindow(id) {
+  const target = (state.scheduleWindows ?? []).find((w) => w.id === id);
+  if (!target) return false;
+  target.enabled = !target.enabled;
+  return true;
+}
+
+function removeScheduleWindow(id) {
+  const list = Array.isArray(state.scheduleWindows) ? state.scheduleWindows : [];
+  const next = list.filter((w) => w.id !== id);
+  if (next.length === list.length) return false;
+  state.scheduleWindows = next;
+  return true;
+}
+
+function updateScheduleWindowMode(id, mode) {
+  if (!SCHEDULE_MODES.includes(mode)) return false;
+  const target = (state.scheduleWindows ?? []).find((w) => w.id === id);
+  if (!target) return false;
+  target.mode = mode;
+  const firstEnabled = (state.scheduleWindows ?? []).find((w) => w.enabled) ?? state.scheduleWindows[0];
+  if (firstEnabled?.id === id) state.scheduleMode = mode;
+  return true;
+}
+
 const DEFAULT_STATE = {
   view: 'dashboard',
   streakDays: 0,
@@ -243,6 +340,7 @@ const DEFAULT_STATE = {
   blockedApps: ['steam.exe (Steam)', 'EpicGamesLauncher.exe (Epic Games)'],
   appRules: structuredClone(DEFAULT_APP_RULES),
   scheduleMode: 'study',
+  scheduleWindows: structuredClone(DEFAULT_SCHEDULE_WINDOWS),
   commitment: {
     active: false,
     id: '',
@@ -266,6 +364,12 @@ function loadState() {
     } else {
       merged.appRules = parsed.appRules.map((r) => normalizeAppRule(r)).filter(Boolean);
     }
+    if (!Array.isArray(parsed.scheduleWindows)) {
+      merged.scheduleWindows = structuredClone(DEFAULT_SCHEDULE_WINDOWS);
+      merged.scheduleWindows[0].mode = SCHEDULE_MODES.includes(parsed.scheduleMode) ? parsed.scheduleMode : 'study';
+    } else {
+      merged.scheduleWindows = parsed.scheduleWindows.map((w) => normalizeScheduleWindow(w)).filter(Boolean);
+    }
     return merged;
   } catch {
     return structuredClone(DEFAULT_STATE);
@@ -277,21 +381,12 @@ function buildDaemonPayload() {
   const baseYt = base.youtube ?? {};
   const baseIg = base.instagram ?? {};
   const baseAllowance = base.allowance ?? {};
-  const baseWindows = Array.isArray(base.scheduleWindows) && base.scheduleWindows.length > 0
-    ? structuredClone(base.scheduleWindows)
-    : [
-        {
-          id: 'w-focus',
-          name: 'Deep Focus Morning',
-          mode: state.scheduleMode || 'study',
-          daysOfWeek: [1, 2, 3, 4, 5],
-          startMinute: 480,
-          endMinute: 720,
-          allDay: false,
-          enabled: true,
-        },
-      ];
-  baseWindows[0].mode = state.scheduleMode || baseWindows[0].mode || 'study';
+  const windowsPayload = Array.isArray(state.scheduleWindows)
+    ? state.scheduleWindows.map((w) => normalizeScheduleWindow(w)).filter(Boolean)
+    : [];
+  const resetMatch = String(state.allowance.resetTime ?? '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  const resetHour = resetMatch ? Number(resetMatch[1]) : (typeof baseAllowance.resetHour === 'number' ? baseAllowance.resetHour : 4);
+  const resetMinute = resetMatch ? Number(resetMatch[2]) : (typeof baseAllowance.resetMinute === 'number' ? baseAllowance.resetMinute : 0);
 
   return {
     enabled: typeof base.enabled === 'boolean' ? base.enabled : true,
@@ -336,12 +431,12 @@ function buildDaemonPayload() {
     appRules: Array.isArray(state.appRules)
       ? state.appRules.map((r) => normalizeAppRule(r)).filter(Boolean)
       : structuredClone(DEFAULT_APP_RULES),
-    scheduleWindows: baseWindows,
+    scheduleWindows: windowsPayload,
     allowance: {
       dailyLimitMinutes: Number.isFinite(Number(state.allowance.limitMinutes)) ? Number(state.allowance.limitMinutes) : 120,
       usedMinutes: Number.isFinite(Number(state.allowance.usedMinutes)) ? Number(state.allowance.usedMinutes) : 0,
-      resetHour: typeof baseAllowance.resetHour === 'number' ? baseAllowance.resetHour : 4,
-      resetMinute: typeof baseAllowance.resetMinute === 'number' ? baseAllowance.resetMinute : 0,
+      resetHour,
+      resetMinute,
       lastResetKey: baseAllowance.lastResetKey ?? new Date().toISOString().slice(0, 10),
     },
     commitment: base.commitment ?? null,
@@ -706,13 +801,14 @@ function renderWebsites() {
 }
 
 function renderSchedule() {
+  const windows = Array.isArray(state.scheduleWindows) ? state.scheduleWindows : [];
   return `
     <div class="topbar"><div><h1>Schedule &amp; Daily Budget</h1><p>Offline-first scheduling with configurable daily recreation allowance.</p></div></div>
     <div class="card">
       <div class="row">
-        <div><strong>Active Profile</strong><small>Exam, Study, Work, Focus, or Recreation</small></div>
+        <div><strong>Active Profile</strong><small>Exam, Study, Work, Focus, Custom, or Recreation</small></div>
         <select id="scheduleModeSelect">
-          ${['focus', 'study', 'exam', 'work', 'recreation'].map((m) => `<option value="${m}" ${state.scheduleMode === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}
+          ${SCHEDULE_MODES.map((m) => `<option value="${m}" ${state.scheduleMode === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}
         </select>
       </div>
       <div class="row">
@@ -721,11 +817,50 @@ function renderSchedule() {
       </div>
       <div class="row">
         <div><strong>Daily Reset Time</strong><small>Local system time</small></div>
-        <span style="font-family:var(--mono);font-size:13px;">${escapeHtml(state.allowance.resetTime)}</span>
+        <input id="resetTimeInput" type="time" value="${escapeHtml(state.allowance.resetTime || '04:00')}" />
       </div>
       <div style="margin-top:12px;">
         <button class="btn btn-teal" id="addUsageBtn">Log +15m Recreation Used</button>
       </div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <h2>Schedule Windows</h2>
+      <p style="font-size:13px;color:#475569;margin-top:0;">Define recurring focus blocks by day and time. While a Commitment Lock is active, enabled non-recreation windows cannot be removed, disabled, or downgraded to Recreation.</p>
+      ${windows.length === 0 ? '<p style="font-size:13px;color:#64748B;">No schedule windows configured yet.</p>' : windows.map((w) => `
+        <div class="row" style="gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:10px;min-width:220px;flex:1;">
+            <input type="checkbox" data-toggle-window="${escapeHtml(w.id)}" ${w.enabled ? 'checked' : ''} aria-label="Enable ${escapeHtml(w.name)}" />
+            <div>
+              <strong>${escapeHtml(w.name)}</strong>
+              <small>${escapeHtml(formatScheduleDays(w.daysOfWeek))} • ${w.allDay ? 'All day' : `${escapeHtml(formatMinutesHHMM(w.startMinute))}–${escapeHtml(formatMinutesHHMM(w.endMinute))}`}</small>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <select data-window-mode="${escapeHtml(w.id)}">
+              ${SCHEDULE_MODES.map((m) => `<option value="${m}" ${w.mode === m ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}
+            </select>
+            <span class="pill ${w.enabled ? (w.mode === 'recreation' ? 'pill-amber' : 'pill-teal') : 'pill-danger'}">${w.enabled ? escapeHtml(w.mode) : 'paused'}</span>
+            <button class="btn btn-danger" type="button" data-remove-window="${escapeHtml(w.id)}">Remove</button>
+          </div>
+        </div>
+      `).join('')}
+      <form id="addScheduleWindowForm" style="margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px;display:flex;flex-direction:column;gap:10px;">
+        <div class="inline-form" style="flex-wrap:wrap;">
+          <input type="text" name="name" placeholder="Window name (e.g. Evening Study)" required style="min-width:180px;flex:1;" />
+          <select name="mode">
+            ${SCHEDULE_MODES.map((m) => `<option value="${m}" ${m === 'study' ? 'selected' : ''}>${m.toUpperCase()}</option>`).join('')}
+          </select>
+          <input type="time" name="startTime" value="08:00" />
+          <input type="time" name="endTime" value="12:00" />
+          <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#475569;"><input type="checkbox" name="allDay" /> All day</label>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#475569;">
+            ${DAY_LABELS.map((label, idx) => `<label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" name="daysOfWeek" value="${idx}" ${idx >= 1 && idx <= 5 ? 'checked' : ''} /> ${label}</label>`).join('')}
+          </div>
+          <button class="btn btn-primary" type="submit">Add Window</button>
+        </div>
+      </form>
     </div>
   `;
 }
@@ -982,8 +1117,62 @@ function bindEvents() {
     }
     save(); render();
   });
-  document.getElementById('scheduleModeSelect')?.addEventListener('change', (e) => { state.scheduleMode = e.target.value; save(); });
+  document.getElementById('scheduleModeSelect')?.addEventListener('change', (e) => {
+    const mode = e.target.value;
+    if (!SCHEDULE_MODES.includes(mode)) return;
+    state.scheduleMode = mode;
+    const activeWin = (state.scheduleWindows ?? []).find((w) => w.enabled) ?? state.scheduleWindows?.[0];
+    if (activeWin) activeWin.mode = mode;
+    save(); render();
+  });
   document.getElementById('limitInput')?.addEventListener('change', (e) => { state.allowance.limitMinutes = Number(e.target.value) || 0; save(); });
+  document.getElementById('resetTimeInput')?.addEventListener('change', (e) => {
+    const val = String(e.target.value ?? '').trim();
+    if (/^\d{2}:\d{2}$/.test(val)) {
+      state.allowance.resetTime = val;
+      save();
+    }
+  });
+  document.querySelectorAll('[data-toggle-window]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (toggleScheduleWindow(el.dataset.toggleWindow)) {
+        save(); render();
+      }
+    });
+  });
+  document.querySelectorAll('[data-remove-window]').forEach((el) => {
+    el.addEventListener('click', () => {
+      if (removeScheduleWindow(el.dataset.removeWindow)) {
+        save(); render();
+      }
+    });
+  });
+  document.querySelectorAll('[data-window-mode]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (updateScheduleWindowMode(el.dataset.windowMode, el.value)) {
+        save(); render();
+      }
+    });
+  });
+  document.getElementById('addScheduleWindowForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const days = fd.getAll('daysOfWeek').map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
+    const allDay = fd.get('allDay') === 'on';
+    const created = addScheduleWindow({
+      id: 'w-' + Date.now(),
+      name: String(fd.get('name') ?? '').trim(),
+      mode: String(fd.get('mode') ?? 'study'),
+      daysOfWeek: days,
+      startMinute: parseHHMMToMinutes(fd.get('startTime'), 480),
+      endMinute: parseHHMMToMinutes(fd.get('endTime'), 720),
+      allDay,
+      enabled: true,
+    });
+    if (created) {
+      save(); render();
+    }
+  });
   document.getElementById('addUsageBtn')?.addEventListener('click', () => {
     state.allowance.usedMinutes = Math.min(state.allowance.limitMinutes, state.allowance.usedMinutes + 15);
     save(); render();
