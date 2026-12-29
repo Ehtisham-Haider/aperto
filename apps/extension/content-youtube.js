@@ -108,21 +108,36 @@
     });
   }
 
+  function normalizeChannel(value) {
+    return String(value ?? '').trim().toLowerCase().replace(/^@/, '');
+  }
+
+  function extractChannelHandle(channelEl) {
+    const rawHref = channelEl?.getAttribute?.('href') ?? channelEl?.href ?? '';
+    const match = String(rawHref).match(/\/@([^/?#]+)/i);
+    return match ? normalizeChannel(match[1]) : '';
+  }
+
   function evaluateWatchPage(yt) {
     if (!location.pathname.startsWith('/watch')) return null;
     const titleEl = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, #title h1');
     const channelEl = document.querySelector('#channel-name a, ytd-channel-name a');
     const titleText = (titleEl?.textContent || '').trim().toLowerCase();
-    const channelText = (channelEl?.textContent || '').trim().toLowerCase();
+    const channelText = normalizeChannel(channelEl?.textContent);
+    const channelHandle = extractChannelHandle(channelEl);
+    const matchesChannel = (entry) => {
+      const clean = normalizeChannel(entry);
+      return clean.length > 0 && (clean === channelText || (channelHandle && clean === channelHandle));
+    };
 
-    if (channelText && Array.isArray(yt.blockedChannels)) {
-      const blocked = yt.blockedChannels.find((c) => String(c).trim().toLowerCase() === channelText);
+    if ((channelText || channelHandle) && Array.isArray(yt.blockedChannels)) {
+      const blocked = yt.blockedChannels.find(matchesChannel);
       if (blocked) {
         return { heading: 'Channel blocked', message: `Videos from "${blocked}" are blocked by your active Aperto policy.` };
       }
     }
-    if (channelText && Array.isArray(yt.allowedChannels)) {
-      const allowed = yt.allowedChannels.some((c) => String(c).trim().toLowerCase() === channelText);
+    if ((channelText || channelHandle) && Array.isArray(yt.allowedChannels)) {
+      const allowed = yt.allowedChannels.some(matchesChannel);
       if (allowed) return null;
     }
     if (titleText && Array.isArray(yt.blockedKeywords)) {
@@ -133,6 +148,13 @@
       if (kw) {
         return { heading: 'Video filtered', message: `This video matched blocked keyword "${kw}". Educational content remains accessible.` };
       }
+    }
+    if (titleText && Array.isArray(yt.allowedKeywords)) {
+      const allowedKw = yt.allowedKeywords.find((k) => {
+        const clean = String(k).trim().toLowerCase();
+        return clean.length > 0 && titleText.includes(clean);
+      });
+      if (allowedKw) return null;
     }
     return null;
   }

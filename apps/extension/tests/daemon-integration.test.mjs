@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const root = path.resolve(import.meta.dirname, '..');
+const bgCode = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+
+function startMockDaemon(handlers) {
+  return new Promise((resolve) => {
+    const events = [];
+    const server = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/v1/policy') {
+        const result = handlers.policy();
+        res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result.body));
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/api/v1/schedule') {
+        const result = handlers.schedule();
+        res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result.body));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/v1/analytics/event') {
+        let raw = '';
+        req.on('data', (chunk) => { raw += chunk; });
+        req.on('end', () => {
+          events.push(JSON.parse(raw || '{}'));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not found' }));
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        events,
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
+
+function loadBackgroundWithLoopback(baseUrl, initialSettings) {
+  let stored = structuredClone(initialSettings);
+  let messageListener = null;
+
+  const sandbox = {
+    console,
+    Date,
+    URL,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    fetch: (url, opts) => {
+      const rewritten = String(url).replace('http://127.0.0.1:47321', baseUrl);
+      return globalThis.fetch(rewritten, opts);
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: structuredClone(stored) }),
+          set: async (obj) => { stored = structuredClone(obj.apertoSettings); },
+        },
+      },
+      alarms: { create() {}, onAlarm: { addListener() {} } },
+      runtime: {
+        onInstalled: { addListener() {} },
+        onMessage: { addListener: (fn) => { messageListener = fn; } },
+      },
+    },
+  };
+
+  vm.runInNewContext(bgCode, sandbox);
+
+  const sendMessage = (msg, sender = {}) =>
+    new Promise((resolve) => {
+      messageListener(msg, sender, resolve);
+    });
+
+  return {
+    sendMessage,
+    getStored: () => stored,
+  };
+}
+
+test('background.js syncs policy & schedule over loopback HTTP, reports blocked events, and falls back offline cleanly', async () => {
+  let failPolicy = false;
+  let scheduleStatus = 200;
+
+  const daemon = await startMockDaemon({
+    policy: () => failPolicy
+      ? { status: 500, body: { error: 'internal' } }
+      : {
+          status: 200,
+          body: {
+            enabled: true,
+            youtube: {
+              blockShorts: true,
+              hideHomeFeed: true,
+              hideRecommendations: true,
+              disableAutoplay: true,
+              allowedChannels: [' 3Blue1Brown ', ''],
+              blockedChannels: ['@distraction'],
+              allowedKeywords: ['lecture'],
+              blockedKeywords: ['prank'],
+            },
+            instagram: {
+              blockReels: true,
+              blockExplore: true,
+              hideSuggested: true,
+              allowedAccounts: ['nasa'],
+              blockedAccounts: ['spam_account'],
+            },
+            blockedDomains: ['tiktok.com', ' reddit.com '],
+            commitmentLocked: true,
+            source: 'aperto-daemon',
+          },
+        },
+    schedule: () => ({
+      status: scheduleStatus,
+      body: {
+        activeMode: 'focus',
+        restrictionsActive: true,
+        allowanceRemainingMinutes: 15,
+        dailyLimitMinutes: 30,
+        usedMinutes: 15,
+      },
+    }),
+  });
+
+  try {
+    const ext = loadBackgroundWithLoopback(daemon.baseUrl, {
+      enabled: true,
+      daemonConnected: false,
+      commitmentLocked: false,
+      blockedDate: '2020-01-01',
+      blockedTodayCount: 9,
+      youtube: { blockShorts: false, allowedChannels: ['Old'] },
+      instagram: { blockReels: false },
+      blockedDomains: ['example.com'],
+    });
+
+    // 1. Live sync succeeds and normalizes arrays + hydrates schedule + rolls over stale date counter.
+    const syncRes = await ext.sendMessage({ type: 'APERTO_SYNC_DAEMON' });
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.daemonConnected, true);
+    let s = ext.getStored();
+    assert.equal(s.daemonConnected, true);
+    assert.equal(s.commitmentLocked, true);
+    assert.equal(s.blockedTodayCount, 0, 'Stale date should roll over to 0 during sync');
+    assert.deepEqual([...s.youtube.allowedChannels], ['3Blue1Brown']);
+    assert.deepEqual([...s.youtube.blockedChannels], ['@distraction']);
+    assert.deepEqual([...s.instagram.blockedAccounts], ['spam_account']);
+    assert.deepEqual([...s.blockedDomains], ['tiktok.com', 'reddit.com']);
+    assert.equal(s.schedule?.activeMode, 'focus');
+    assert.equal(s.schedule?.allowanceRemainingMinutes, 15);
+    assert.ok(typeof s.lastSyncedAt === 'string' && s.lastSyncedAt.length > 0);
+
+    // 2. Blocking event increments local counter AND posts JSON to /api/v1/analytics/event.
+    const incRes = await ext.sendMessage(
+      { type: 'APERTO_INCREMENT_BLOCKED', platform: 'youtube' },
+      { tab: { url: 'https://www.youtube.com/shorts/xyz' } }
+    );
+    assert.equal(incRes.ok, true);
+    assert.equal(incRes.count, 1);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(daemon.events.length, 1);
+    assert.deepEqual(daemon.events[0], { platform: 'youtube', domain: 'www.youtube.com' });
+
+    // 3. Schedule endpoint failure preserves prior schedule while policy sync still succeeds.
+    scheduleStatus = 500;
+    const partialRes = await ext.sendMessage({ type: 'APERTO_SYNC_DAEMON' });
+    assert.equal(partialRes.ok, true);
+    assert.equal(partialRes.daemonConnected, true);
+    assert.equal(ext.getStored().schedule?.activeMode, 'focus');
+
+    // 4. Policy endpoint failure falls back offline without wiping existing rules or counts.
+    failPolicy = true;
+    const offlineRes = await ext.sendMessage({ type: 'APERTO_SYNC_DAEMON' });
+    assert.equal(offlineRes.ok, false);
+    assert.equal(offlineRes.daemonConnected, false);
+    s = ext.getStored();
+    assert.equal(s.daemonConnected, false);
+    assert.equal(s.commitmentLocked, true, 'Offline fallback must preserve active commitment lock');
+    assert.equal(s.blockedTodayCount, 1, 'Offline fallback must preserve today count');
+    assert.deepEqual([...s.blockedDomains], ['tiktok.com', 'reddit.com']);
+  } finally {
+    await daemon.close();
+  }
+});
