@@ -91,6 +91,15 @@ function hydrateStateFromDaemon(cfg, lockedFlag) {
       allowedChannels: Array.isArray(cfg.youtube.allowedChannels)
         ? cfg.youtube.allowedChannels
         : state.youtube.allowedChannels,
+      blockedChannels: Array.isArray(cfg.youtube.blockedChannels)
+        ? cfg.youtube.blockedChannels
+        : state.youtube.blockedChannels,
+      allowedKeywords: Array.isArray(cfg.youtube.allowedKeywords)
+        ? cfg.youtube.allowedKeywords
+        : state.youtube.allowedKeywords,
+      blockedKeywords: Array.isArray(cfg.youtube.blockedKeywords)
+        ? cfg.youtube.blockedKeywords
+        : state.youtube.blockedKeywords,
     };
   }
   if (cfg.instagram) {
@@ -99,6 +108,12 @@ function hydrateStateFromDaemon(cfg, lockedFlag) {
       blockReels: cfg.instagram.blockReels ?? state.instagram.blockReels,
       blockExplore: cfg.instagram.blockExplore ?? state.instagram.blockExplore,
       hideSuggested: cfg.instagram.hideSuggestedPosts ?? cfg.instagram.hideSuggested ?? state.instagram.hideSuggested,
+      allowedAccounts: Array.isArray(cfg.instagram.allowedAccounts)
+        ? cfg.instagram.allowedAccounts
+        : state.instagram.allowedAccounts,
+      blockedAccounts: Array.isArray(cfg.instagram.blockedAccounts)
+        ? cfg.instagram.blockedAccounts
+        : state.instagram.blockedAccounts,
     };
   }
   if (Array.isArray(cfg.scheduleWindows) && cfg.scheduleWindows.length > 0 && cfg.scheduleWindows[0].mode) {
@@ -219,8 +234,11 @@ const DEFAULT_STATE = {
     allowProgramming: true,
     blockGaming: true,
     allowedChannels: ['MIT OpenCourseWare', '3Blue1Brown', 'Fireship', 'Computerphile'],
+    blockedChannels: [],
+    allowedKeywords: ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
+    blockedKeywords: ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
   },
-  instagram: { blockReels: true, blockExplore: true, hideSuggested: true },
+  instagram: { blockReels: true, blockExplore: true, hideSuggested: true, allowedAccounts: [], blockedAccounts: [] },
   blockedWebsites: ['twitch.tv', 'netflix.com', 'tiktok.com', 'facebook.com'],
   blockedApps: ['steam.exe (Steam)', 'EpicGamesLauncher.exe (Epic Games)'],
   appRules: structuredClone(DEFAULT_APP_RULES),
@@ -302,17 +320,17 @@ function buildDaemonPayload() {
       allowEducational: baseYt.allowEducational ?? true,
       allowProgramming: Boolean(state.youtube.allowProgramming),
       allowedChannels: state.youtube.allowedChannels ?? [],
-      blockedChannels: baseYt.blockedChannels ?? [],
-      allowedKeywords: baseYt.allowedKeywords ?? ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
-      blockedKeywords: baseYt.blockedKeywords ?? ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
+      blockedChannels: state.youtube.blockedChannels ?? baseYt.blockedChannels ?? [],
+      allowedKeywords: state.youtube.allowedKeywords ?? baseYt.allowedKeywords ?? ['tutorial', 'programming', 'course', 'lecture', 'algorithm', 'rust', 'typescript'],
+      blockedKeywords: state.youtube.blockedKeywords ?? baseYt.blockedKeywords ?? ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights', 'shorts'],
     },
     instagram: {
       blockEntireSite: Boolean(baseIg.blockEntireSite),
       blockReels: Boolean(state.instagram.blockReels),
       blockExplore: Boolean(state.instagram.blockExplore),
       hideSuggestedPosts: Boolean(state.instagram.hideSuggested),
-      blockedAccounts: baseIg.blockedAccounts ?? [],
-      allowedAccounts: baseIg.allowedAccounts ?? [],
+      blockedAccounts: state.instagram.blockedAccounts ?? baseIg.blockedAccounts ?? [],
+      allowedAccounts: state.instagram.allowedAccounts ?? baseIg.allowedAccounts ?? [],
     },
     blockedDomains: state.blockedWebsites ?? [],
     appRules: Array.isArray(state.appRules)
@@ -539,6 +557,59 @@ function renderTasks() {
   `;
 }
 
+function normalizeSocialEntry(platform, field, rawValue) {
+  let value = String(rawValue ?? '').trim();
+  if (!value) return '';
+  if (platform === 'instagram') {
+    value = value.replace(/^@+/, '').trim().toLowerCase();
+  } else if (field === 'allowedKeywords' || field === 'blockedKeywords') {
+    value = value.toLowerCase();
+  }
+  return value;
+}
+
+function addSocialListItem(platform, field, rawValue) {
+  const value = normalizeSocialEntry(platform, field, rawValue);
+  if (!value) return false;
+  const target = state[platform];
+  if (!target) return false;
+  const list = Array.isArray(target[field]) ? target[field] : [];
+  if (list.some((item) => String(item).toLowerCase() === value.toLowerCase())) return false;
+  target[field] = [...list, value];
+  return true;
+}
+
+function removeSocialListItem(platform, field, rawValue) {
+  const target = state[platform];
+  if (!target || !Array.isArray(target[field])) return false;
+  const needle = String(rawValue ?? '');
+  const next = target[field].filter((item) => String(item) !== needle);
+  if (next.length === target[field].length) return false;
+  target[field] = next;
+  return true;
+}
+
+function renderSocialListSection(platform, field, title, placeholder, items, pillClass) {
+  const list = Array.isArray(items) ? items : [];
+  return `
+    <div style="margin-top:14px;border-top:1px solid #E2E8F0;padding-top:12px;">
+      <div style="font-size:12px;font-weight:600;color:#475569;margin-bottom:8px;">${escapeHtml(title)}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+        ${list.length
+          ? list.map((item) => `<span class="pill ${pillClass}" style="display:inline-flex;align-items:center;gap:6px;">
+              <span>${escapeHtml(item)}</span>
+              <button type="button" data-social-remove="${escapeHtml(platform)}:${escapeHtml(field)}" data-value="${escapeHtml(item)}" aria-label="Remove ${escapeHtml(item)}" style="border:none;background:transparent;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;line-height:1;">×</button>
+            </span>`).join('')
+          : '<span style="font-size:12px;color:#94A3B8;">None configured.</span>'}
+      </div>
+      <form class="inline-form" data-social-add-form="${escapeHtml(platform)}:${escapeHtml(field)}" style="margin-top:4px;">
+        <input type="text" name="value" placeholder="${escapeHtml(placeholder)}" required />
+        <button class="btn" type="submit">Add</button>
+      </form>
+    </div>
+  `;
+}
+
 function renderSocial() {
   return `
     <div class="topbar"><div><h1>Social Media Filters</h1><p>Independent adapters keep educational tools open while stripping algorithmic traps.</p></div></div>
@@ -551,13 +622,18 @@ function renderSocial() {
         <label class="row"><span>Disable Autoplay</span><input class="toggle" type="checkbox" data-yt="disableAutoplay" ${state.youtube.disableAutoplay ? 'checked' : ''} /></label>
         <label class="row"><span>Allow Programming Tutorials</span><input class="toggle" type="checkbox" data-yt="allowProgramming" ${state.youtube.allowProgramming ? 'checked' : ''} /></label>
         <label class="row"><span>Block Gaming Videos</span><input class="toggle" type="checkbox" data-yt="blockGaming" ${state.youtube.blockGaming ? 'checked' : ''} /></label>
-        <div style="margin-top:12px;font-size:12px;color:#64748B;">Allowlisted channels: ${(state.youtube.allowedChannels ?? []).map(escapeHtml).join(', ')}</div>
+        ${renderSocialListSection('youtube', 'allowedChannels', 'Allowlisted Channels', 'e.g. Computerphile', state.youtube.allowedChannels, 'pill-teal')}
+        ${renderSocialListSection('youtube', 'blockedChannels', 'Blocklisted Channels', 'e.g. Daily Drama Clips', state.youtube.blockedChannels, 'pill-danger')}
+        ${renderSocialListSection('youtube', 'allowedKeywords', 'Allowed Keywords', 'e.g. rust', state.youtube.allowedKeywords, 'pill-teal')}
+        ${renderSocialListSection('youtube', 'blockedKeywords', 'Blocked Keywords', 'e.g. prank', state.youtube.blockedKeywords, 'pill-danger')}
       </div>
       <div class="card">
         <h2>Instagram Adapter</h2>
         <label class="row"><span>Block Reels<small>Keep DMs and allowed profiles open</small></span><input class="toggle" type="checkbox" data-ig="blockReels" ${state.instagram.blockReels ? 'checked' : ''} /></label>
         <label class="row"><span>Block Explore Page</span><input class="toggle" type="checkbox" data-ig="blockExplore" ${state.instagram.blockExplore ? 'checked' : ''} /></label>
         <label class="row"><span>Hide Suggested Posts</span><input class="toggle" type="checkbox" data-ig="hideSuggested" ${state.instagram.hideSuggested ? 'checked' : ''} /></label>
+        ${renderSocialListSection('instagram', 'allowedAccounts', 'Allowlisted Accounts', 'e.g. @nasa', state.instagram.allowedAccounts, 'pill-teal')}
+        ${renderSocialListSection('instagram', 'blockedAccounts', 'Blocklisted Accounts', 'e.g. @memes', state.instagram.blockedAccounts, 'pill-danger')}
       </div>
     </div>
   `;
@@ -804,6 +880,24 @@ function bindEvents() {
   });
   document.querySelectorAll('[data-ig]').forEach((el) => {
     el.addEventListener('change', () => { state.instagram[el.dataset.ig] = el.checked; save(); });
+  });
+  document.querySelectorAll('[data-social-add-form]').forEach((form) => {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const [platform, field] = form.dataset.socialAddForm.split(':');
+      const rawValue = new FormData(form).get('value');
+      if (addSocialListItem(platform, field, rawValue)) {
+        save(); render();
+      }
+    });
+  });
+  document.querySelectorAll('[data-social-remove]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const [platform, field] = el.dataset.socialRemove.split(':');
+      if (removeSocialListItem(platform, field, el.dataset.value)) {
+        save(); render();
+      }
+    });
   });
   document.querySelectorAll('[data-remove-site]').forEach((el) => {
     el.addEventListener('click', () => {

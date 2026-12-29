@@ -15,7 +15,8 @@ test('desktop views escape user-supplied fields against XSS', () => {
   assert.match(appJs, /escapeHtml\(g\.horizon\)/);
   assert.match(appJs, /escapeHtml\(g\.title\)/);
   assert.match(appJs, /escapeHtml\(m\.title\)/);
-  assert.match(appJs, /allowedChannels \?\? \[\]\)\.map\(escapeHtml\)/);
+  assert.match(appJs, /data-value="\$\{escapeHtml\(item\)\}"/);
+  assert.match(appJs, /<span>\$\{escapeHtml\(item\)\}<\/span>/);
   assert.match(appJs, /data-remove-site="\$\{escapeHtml\(d\)\}"/);
   assert.match(appJs, /<span>\$\{escapeHtml\(d\)\}<\/span>/);
   assert.match(appJs, /<span>\$\{escapeHtml\(r\.name\)\}<\/span>/);
@@ -124,4 +125,92 @@ test('desktop supports structured appRules, goal/milestone CRUD, and task deleti
   assert.match(websitesHtml, /data-toggle-app-rule="app-discord"/);
   assert.match(websitesHtml, /data-remove-app-rule="app-discord"/);
   assert.match(websitesHtml, /id="addAppRuleForm"/);
+});
+
+test('desktop manages YouTube/Instagram allowlist and blocklist entries safely and syncs them', () => {
+  const storage = new Map();
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  vm.runInContext(
+    `hydrateStateFromDaemon({
+      youtube: {
+        blockShorts: true,
+        hideHomeFeed: true,
+        hideRecommendations: true,
+        disableAutoplay: true,
+        allowProgramming: true,
+        blockGaming: true,
+        allowedChannels: ['3Blue1Brown'],
+        blockedChannels: ['DramaHub'],
+        allowedKeywords: ['rust'],
+        blockedKeywords: ['prank']
+      },
+      instagram: {
+        blockReels: true,
+        blockExplore: true,
+        hideSuggestedPosts: true,
+        allowedAccounts: ['nasa'],
+        blockedAccounts: ['memes']
+      }
+    }, false)`,
+    sandbox
+  );
+
+  // Normalization, deduplication, addition, and removal
+  assert.equal(vm.runInContext(`addSocialListItem('youtube', 'allowedChannels', '3blue1brown')`, sandbox), false);
+  assert.equal(vm.runInContext(`addSocialListItem('youtube', 'allowedChannels', 'Computerphile')`, sandbox), true);
+  assert.equal(vm.runInContext(`addSocialListItem('youtube', 'blockedChannels', '<img src=x>')`, sandbox), true);
+  assert.equal(vm.runInContext(`addSocialListItem('youtube', 'allowedKeywords', 'TypeScript')`, sandbox), true);
+  assert.equal(vm.runInContext(`addSocialListItem('youtube', 'blockedKeywords', 'Reaction')`, sandbox), true);
+  assert.equal(vm.runInContext(`addSocialListItem('instagram', 'allowedAccounts', '@ESA')`, sandbox), true);
+  assert.equal(vm.runInContext(`addSocialListItem('instagram', 'allowedAccounts', 'esa')`, sandbox), false);
+  assert.equal(vm.runInContext(`addSocialListItem('instagram', 'blockedAccounts', '@ClickBait')`, sandbox), true);
+  assert.equal(vm.runInContext(`removeSocialListItem('youtube', 'blockedChannels', 'DramaHub')`, sandbox), true);
+
+  const payload = vm.runInContext(`buildDaemonPayload()`, sandbox);
+  assert.deepEqual(Array.from(payload.youtube.allowedChannels), ['3Blue1Brown', 'Computerphile']);
+  assert.deepEqual(Array.from(payload.youtube.blockedChannels), ['<img src=x>']);
+  assert.deepEqual(Array.from(payload.youtube.allowedKeywords), ['rust', 'typescript']);
+  assert.deepEqual(Array.from(payload.youtube.blockedKeywords), ['prank', 'reaction']);
+  assert.deepEqual(Array.from(payload.instagram.allowedAccounts), ['nasa', 'esa']);
+  assert.deepEqual(Array.from(payload.instagram.blockedAccounts), ['memes', 'clickbait']);
+
+  const socialHtml = vm.runInContext(`renderSocial()`, sandbox);
+  assert.match(socialHtml, /data-social-add-form="youtube:allowedChannels"/);
+  assert.match(socialHtml, /data-social-add-form="youtube:blockedChannels"/);
+  assert.match(socialHtml, /data-social-add-form="youtube:allowedKeywords"/);
+  assert.match(socialHtml, /data-social-add-form="youtube:blockedKeywords"/);
+  assert.match(socialHtml, /data-social-add-form="instagram:allowedAccounts"/);
+  assert.match(socialHtml, /data-social-add-form="instagram:blockedAccounts"/);
+  assert.match(socialHtml, /&lt;img src=x&gt;/);
+  assert.doesNotMatch(socialHtml, /<img src=x>/);
 });
