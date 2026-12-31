@@ -1,5 +1,6 @@
 const DAEMON_POLICY_URL = 'http://127.0.0.1:47321/api/v1/policy';
 const DAEMON_SCHEDULE_URL = 'http://127.0.0.1:47321/api/v1/schedule';
+const DAEMON_ALLOWANCE_CONSUME_URL = 'http://127.0.0.1:47321/api/v1/allowance/consume';
 const DAEMON_ANALYTICS_URL = 'http://127.0.0.1:47321/api/v1/analytics/event';
 const SYNC_ALARM = 'aperto-daemon-sync';
 
@@ -210,6 +211,71 @@ async function pushPolicyToDaemon(candidateSettings) {
   }
 }
 
+async function consumeAllowance(rawMinutes) {
+  const minutes = Number(rawMinutes);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+    return { ok: false, daemonConnected: false, error: 'Minutes must be a whole number between 1 and 1440.' };
+  }
+  const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
+  try {
+    const res = await fetchWithTimeout(
+      DAEMON_ALLOWANCE_CONSUME_URL,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ minutes }),
+      },
+      1500
+    );
+    let body = {};
+    try { body = await res.json(); } catch { body = {}; }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        daemonConnected: true,
+        error: body?.error || `HTTP ${res.status}`,
+      };
+    }
+    const prevSched = existing.schedule && typeof existing.schedule === 'object' ? existing.schedule : {};
+    const remaining = Number.isFinite(body?.remainingMinutes)
+      ? body.remainingMinutes
+      : (Number.isFinite(body?.allowanceRemainingMinutes) ? body.allowanceRemainingMinutes : prevSched.allowanceRemainingMinutes);
+    const used = Number.isFinite(body?.usedMinutes) ? body.usedMinutes : prevSched.usedMinutes;
+    const limit = Number.isFinite(body?.dailyLimitMinutes) ? body.dailyLimitMinutes : prevSched.dailyLimitMinutes;
+    let nextSchedule = {
+      ...prevSched,
+      usedMinutes: used,
+      allowanceRemainingMinutes: remaining,
+      dailyLimitMinutes: limit,
+    };
+    try {
+      const schedRes = await fetchWithTimeout(DAEMON_SCHEDULE_URL, {}, 1000);
+      if (schedRes.ok) {
+        const freshSched = await schedRes.json();
+        if (freshSched && typeof freshSched === 'object') {
+          nextSchedule = freshSched;
+        }
+      }
+    } catch { /* keep computed schedule update */ }
+    const counter = normalizeDailyCounter(existing);
+    await chrome.storage.local.set({
+      apertoSettings: {
+        ...existing,
+        ...counter,
+        schedule: nextSchedule,
+        daemonConnected: true,
+        lastSyncedAt: new Date().toISOString(),
+      },
+    });
+    return { ok: true, daemonConnected: true, schedule: nextSchedule };
+  } catch {
+    const counter = normalizeDailyCounter(existing);
+    await chrome.storage.local.set({ apertoSettings: { ...existing, ...counter, daemonConnected: false } });
+    return { ok: false, offline: true, daemonConnected: false, error: 'Daemon offline — cannot consume allowance.' };
+  }
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
   const existing = await chrome.storage.local.get('apertoSettings');
   if (!existing.apertoSettings) {
@@ -268,6 +334,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'APERTO_PUSH_POLICY') {
     pushPolicyToDaemon(message?.settings).then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'APERTO_CONSUME_ALLOWANCE') {
+    consumeAllowance(message?.minutes).then(sendResponse);
     return true;
   }
   return false;
