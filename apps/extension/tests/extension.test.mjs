@@ -94,6 +94,8 @@ test('MV3 manifest references existing scripts and popup with daemon loopback pe
   assert.ok(manifest.permissions.includes('alarms'));
   assert.ok(fs.existsSync(path.join(root, manifest.background.service_worker)));
   assert.ok(fs.existsSync(path.join(root, manifest.action.default_popup)));
+  assert.ok(manifest.options_ui?.page, 'Expected options_ui.page in manifest');
+  assert.ok(fs.existsSync(path.join(root, manifest.options_ui.page)));
   for (const cs of manifest.content_scripts) {
     for (const js of cs.js) {
       assert.ok(fs.existsSync(path.join(root, js)), `Missing content script: ${js}`);
@@ -683,4 +685,212 @@ test('popup.js supports blockedDomains quick-add/remove with normalization, Comm
   nodes.get('domainInput').value = 'twitch.tv';
   await nodes.get('domainForm').listeners.submit({ preventDefault() {} });
   assert.deepEqual([...stored.blockedDomains], ['reddit.com', 'twitch.tv'], 'Locked policy still allows adding domains');
+});
+
+test('popup.js opens options page from Manage Filter Lists button', async () => {
+  const code = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
+  assert.ok(html.includes('id="optionsBtn"'));
+
+  let opened = 0;
+  class FakeHTMLInputElement {}
+  const makeNode = (id, isInput = false) => Object.assign(isInput ? new FakeHTMLInputElement() : {}, {
+    id,
+    checked: false,
+    disabled: false,
+    value: '',
+    title: '',
+    textContent: '',
+    className: '',
+    style: { display: '' },
+    children: [],
+    listeners: {},
+    classList: { toggle() {} },
+    setAttribute() {},
+    append(...els) { this.children.push(...els); },
+    replaceChildren(...els) { this.children = els; },
+    addEventListener(ev, fn) { this.listeners[ev] = fn; },
+  });
+  const nodes = new Map();
+  for (const id of ['enabled', 'ytBlockSite', 'ytShorts', 'ytHome', 'ytRecs', 'ytAuto', 'igBlockSite', 'igReels', 'igExplore', 'igSuggested', 'domainInput']) {
+    nodes.set(id, makeNode(id, true));
+  }
+  for (const id of ['statusDot', 'blockedCount', 'scheduleRow', 'scheduleMode', 'scheduleAllowance', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'domainForm', 'addDomainBtn', 'domainError', 'domainList', 'optionsBtn']) {
+    nodes.set(id, makeNode(id, false));
+  }
+
+  vm.runInNewContext(code, {
+    HTMLInputElement: FakeHTMLInputElement,
+    Date,
+    document: { getElementById: (id) => nodes.get(id) ?? null, createElement: () => makeNode('') },
+    chrome: {
+      storage: { local: { get: async () => ({ apertoSettings: { enabled: true, youtube: {}, instagram: {}, blockedDomains: [] } }), set: async () => {} } },
+      runtime: { sendMessage: (_m, cb) => cb?.({ ok: true }), openOptionsPage: () => { opened += 1; } },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  nodes.get('optionsBtn').listeners.click();
+  assert.equal(opened, 1);
+});
+
+test('options.js manages YouTube/Instagram/domain filter lists with normalization, Commitment Lock guards, and storage.onChanged', async () => {
+  const code = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'options.html'), 'utf8');
+  assert.equal(code.includes('.innerHTML'), false, 'options.js must avoid innerHTML');
+  assert.ok(code.includes('textContent'));
+
+  const makeNode = (id = '') => ({
+    id,
+    disabled: false,
+    value: '',
+    title: '',
+    textContent: '',
+    className: '',
+    style: { display: '' },
+    children: [],
+    listeners: {},
+    classList: { toggle() {} },
+    setAttribute() {},
+    append(...els) { this.children.push(...els); },
+    replaceChildren(...els) { this.children = els; },
+    addEventListener(ev, fn) { this.listeners[ev] = fn; },
+  });
+
+  const nodes = new Map();
+  const listPrefixes = [
+    'ytAllowedChannels',
+    'ytBlockedChannels',
+    'ytAllowedKeywords',
+    'ytBlockedKeywords',
+    'igAllowedAccounts',
+    'igBlockedAccounts',
+    'blockedDomains',
+  ];
+  for (const id of ['statusDot', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'lockNotice']) {
+    assert.ok(html.includes(`id="${id}"`), `Missing #${id} in options.html`);
+    nodes.set(id, makeNode(id));
+  }
+  for (const prefix of listPrefixes) {
+    for (const suffix of ['Form', 'Input', 'Add', 'Error', 'List']) {
+      const id = `${prefix}${suffix}`;
+      assert.ok(html.includes(`id="${id}"`), `Missing #${id} in options.html`);
+      nodes.set(id, makeNode(id));
+    }
+  }
+
+  let stored = {
+    enabled: true,
+    daemonConnected: false,
+    lastSyncedAt: null,
+    commitmentLocked: false,
+    youtube: {
+      allowedChannels: ['MIT OpenCourseWare'],
+      blockedChannels: ['DramaChannel'],
+      allowedKeywords: ['tutorial'],
+      blockedKeywords: ['prank'],
+    },
+    instagram: {
+      allowedAccounts: ['nasa'],
+      blockedAccounts: ['spam_acct'],
+    },
+    blockedDomains: ['tiktok.com'],
+  };
+  const storageListeners = [];
+
+  vm.runInNewContext(code, {
+    Date,
+    document: {
+      getElementById: (id) => nodes.get(id) ?? null,
+      createElement: () => makeNode(''),
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+        onChanged: {
+          addListener: (fn) => storageListeners.push(fn),
+        },
+      },
+      runtime: {
+        sendMessage: (_msg, cb) => {
+          stored = { ...stored, daemonConnected: true, lastSyncedAt: '2026-12-31T18:00:00.000Z' };
+          cb?.({ ok: true, daemonConnected: true });
+        },
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // Add normalized Instagram handle & reject duplicate with different casing/@.
+  nodes.get('igBlockedAccountsInput').value = '@@Noisy_User';
+  await nodes.get('igBlockedAccountsForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.instagram.blockedAccounts], ['spam_acct', 'noisy_user']);
+
+  nodes.get('igBlockedAccountsInput').value = 'NOISY_USER';
+  await nodes.get('igBlockedAccountsForm').listeners.submit({ preventDefault() {} });
+  assert.equal(stored.instagram.blockedAccounts.length, 2);
+  assert.ok(nodes.get('igBlockedAccountsError').textContent.includes('already in this list'));
+
+  // Add YouTube channel @handle and reject duplicate without @.
+  nodes.get('ytAllowedChannelsInput').value = '@3Blue1Brown';
+  await nodes.get('ytAllowedChannelsForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.youtube.allowedChannels], ['MIT OpenCourseWare', '@3Blue1Brown']);
+
+  nodes.get('ytAllowedChannelsInput').value = '3blue1brown';
+  await nodes.get('ytAllowedChannelsForm').listeners.submit({ preventDefault() {} });
+  assert.equal(stored.youtube.allowedChannels.length, 2);
+
+  // Keyword lowercasing & dedupe.
+  nodes.get('ytBlockedKeywordsInput').value = '  Stream Highlights ';
+  await nodes.get('ytBlockedKeywordsForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.youtube.blockedKeywords], ['prank', 'stream highlights']);
+
+  // Domain normalization.
+  nodes.get('blockedDomainsInput').value = 'https://www.reddit.com/r/all';
+  await nodes.get('blockedDomainsForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.blockedDomains], ['tiktok.com', 'reddit.com']);
+
+  // Apply Commitment Lock via storage.onChanged: allowlist additions & blocklist removals must be blocked,
+  // while tightening (blocklist additions & allowlist removals) remains allowed.
+  const lockedSettings = { ...stored, commitmentLocked: true };
+  stored = lockedSettings;
+  for (const fn of storageListeners) {
+    fn({ apertoSettings: { newValue: lockedSettings } }, 'local');
+  }
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(nodes.get('lockBadge').style.display, 'inline-block');
+  assert.equal(nodes.get('lockNotice').style.display, 'block');
+  assert.equal(nodes.get('ytAllowedChannelsInput').disabled, true);
+  assert.equal(nodes.get('ytAllowedChannelsAdd').disabled, true);
+  assert.equal(nodes.get('igAllowedAccountsInput').disabled, true);
+  assert.equal(nodes.get('ytBlockedChannelsList').children[0].children[1].disabled, true);
+  assert.equal(nodes.get('blockedDomainsList').children[0].children[1].disabled, true);
+
+  // Programmatic guard rejects adding to allowlist under lock.
+  nodes.get('ytAllowedKeywordsInput').value = 'music';
+  await nodes.get('ytAllowedKeywordsForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.youtube.allowedKeywords], ['tutorial']);
+  assert.ok(nodes.get('ytAllowedKeywordsError').textContent.includes('Commitment Lock'));
+
+  // Programmatic guard rejects removing from blocklist under lock.
+  await nodes.get('ytBlockedChannelsList').children[0].children[1].listeners.click();
+  assert.deepEqual([...stored.youtube.blockedChannels], ['DramaChannel']);
+  assert.ok(nodes.get('ytBlockedChannelsError').textContent.includes('Commitment Lock'));
+
+  // Tightening under lock IS allowed: remove from allowlist + add to blocklist.
+  await nodes.get('igAllowedAccountsList').children[0].children[1].listeners.click();
+  assert.deepEqual([...stored.instagram.allowedAccounts], []);
+
+  nodes.get('ytBlockedChannelsInput').value = '@more_noise';
+  await nodes.get('ytBlockedChannelsForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.youtube.blockedChannels], ['DramaChannel', '@more_noise']);
+
+  // Daemon sync button updates header status.
+  nodes.get('syncBtn').listeners.click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(nodes.get('daemonBadge').textContent, 'Daemon Connected');
+  assert.ok(nodes.get('syncMeta').textContent.includes('Connected to local daemon'));
 });

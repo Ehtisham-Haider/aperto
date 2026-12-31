@@ -23,6 +23,7 @@ const ids = {
   addDomainBtn: document.getElementById('addDomainBtn'),
   domainError: document.getElementById('domainError'),
   domainList: document.getElementById('domainList'),
+  optionsBtn: document.getElementById('optionsBtn'),
 };
 
 function todayKey(date = new Date()) {
@@ -321,6 +322,10 @@ async function load() {
       renderView(res?.ok === false);
       ids.syncBtn.textContent = 'Sync';
     });
+  });
+
+  ids.optionsBtn?.addEventListener?.('click', () => {
+    chrome.runtime?.openOptionsPage?.();
   });
 }
 

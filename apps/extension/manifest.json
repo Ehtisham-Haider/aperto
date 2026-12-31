@@ -24,6 +24,10 @@
     "default_popup": "popup.html",
     "default_title": "Aperto Focus Filter"
   },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
   "content_scripts": [
     {
       "matches": ["*://*.youtube.com/*"],
