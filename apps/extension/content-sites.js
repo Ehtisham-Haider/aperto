@@ -1,21 +1,49 @@
 (() => {
-  const host = location.hostname.replace(/^www\./, '').toLowerCase();
+  const OVERLAY_ID = 'aperto-site-overlay';
+  const host = String(location.hostname || '').trim().toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  const FALLBACK_SETTINGS = {
+    enabled: true,
+    blockedDomains: ['tiktok.com', 'twitch.tv', 'netflix.com', 'facebook.com'],
+  };
 
   function getSettings() {
     return new Promise((resolve) => {
       if (!globalThis.chrome?.storage?.local) {
-        resolve({ enabled: true, blockedDomains: ['tiktok.com', 'twitch.tv', 'netflix.com', 'facebook.com'] });
+        resolve(FALLBACK_SETTINGS);
         return;
       }
       chrome.storage.local.get('apertoSettings', (data) => {
-        resolve(data?.apertoSettings ?? { enabled: true, blockedDomains: ['tiktok.com', 'twitch.tv', 'netflix.com', 'facebook.com'] });
+        resolve(data?.apertoSettings ?? FALLBACK_SETTINGS);
       });
     });
   }
 
+  function normalizeDomainRule(raw) {
+    let rule = String(raw ?? '').trim().toLowerCase();
+    if (!rule) return '';
+    rule = rule.replace(/^[a-z]+:\/\//, '');
+    rule = rule.split(/[/?#]/)[0];
+    rule = rule.replace(/:\d+$/, '');
+    rule = rule.replace(/^\*\./, '');
+    rule = rule.replace(/^www\./, '');
+    rule = rule.replace(/\.$/, '');
+    return rule;
+  }
+
+  function isDomainBlocked(currentHost, blockedDomains) {
+    if (!currentHost || !Array.isArray(blockedDomains)) return false;
+    return blockedDomains.some((raw) => {
+      const rule = normalizeDomainRule(raw);
+      return rule.length > 0 && (currentHost === rule || currentHost.endsWith(`.${rule}`));
+    });
+  }
+
   function renderBlock() {
-    const body = document.createElement('body');
-    body.style.cssText = 'margin:0;min-height:100vh;background:#0F172A;color:#F8FAFC;display:flex;align-items:center;justify-content:center;font-family:Inter,-apple-system,sans-serif;padding:24px;';
+    if (document.getElementById(OVERLAY_ID)) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = OVERLAY_ID;
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0F172A;color:#F8FAFC;display:flex;align-items:center;justify-content:center;font-family:Inter,-apple-system,sans-serif;padding:24px;';
 
     const card = document.createElement('div');
     card.style.cssText = 'max-width:460px;text-align:center;background:#1E293B;border:1px solid #334155;border-radius:18px;padding:40px 32px;';
@@ -33,9 +61,9 @@
     desc.textContent = 'Open to what matters. Closed to the noise. Return to this site during your scheduled recreation allowance.';
 
     card.append(eyebrow, title, desc);
-    body.appendChild(card);
+    overlay.appendChild(card);
 
-    document.documentElement.replaceChildren(body);
+    document.documentElement.appendChild(overlay);
     globalThis.chrome?.runtime?.sendMessage?.({
       type: 'APERTO_INCREMENT_BLOCKED',
       platform: 'website',
@@ -43,10 +71,17 @@
     });
   }
 
-  getSettings().then((settings) => {
-    if (!settings?.enabled) return;
-    const blocked = (settings.blockedDomains ?? []).some((d) => host === d || host.endsWith(`.${d}`));
-    if (!blocked) return;
+  async function enforce() {
+    const settings = await getSettings();
+    if (!settings?.enabled || !isDomainBlocked(host, settings.blockedDomains)) {
+      document.getElementById(OVERLAY_ID)?.remove();
+      return;
+    }
     renderBlock();
+  }
+
+  enforce();
+  globalThis.chrome?.storage?.onChanged?.addListener?.((changes, area) => {
+    if (area === 'local' && changes.apertoSettings) enforce();
   });
 })();

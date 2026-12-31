@@ -29,6 +29,7 @@ const DEFAULT_SETTINGS = {
   lastSyncedAt: null,
   commitmentLocked: false,
   youtube: {
+    blockEntireSite: false,
     blockShorts: true,
     hideHomeFeed: true,
     hideRecommendations: true,
@@ -39,6 +40,7 @@ const DEFAULT_SETTINGS = {
     blockedKeywords: ['prank', 'reaction', 'drama', 'gameplay', 'stream highlights'],
   },
   instagram: {
+    blockEntireSite: false,
     blockReels: true,
     blockExplore: true,
     hideSuggested: true,

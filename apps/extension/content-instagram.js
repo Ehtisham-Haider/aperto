@@ -26,6 +26,7 @@
   const FALLBACK_SETTINGS = {
     enabled: true,
     instagram: {
+      blockEntireSite: false,
       blockReels: true,
       blockExplore: true,
       hideSuggested: true,
@@ -101,7 +102,7 @@
     return null;
   }
 
-  function showBlock(heading, body) {
+  function showBlock(heading, body, { showDirectLink = true } = {}) {
     if (document.getElementById(OVERLAY_ID)) return;
     const div = document.createElement('div');
     div.id = OVERLAY_ID;
@@ -122,12 +123,14 @@
     desc.style.cssText = 'color:#CBD5E1;font-size:14px;line-height:1.55;margin:0 0 24px;';
     desc.textContent = body;
 
-    const link = document.createElement('a');
-    link.href = 'https://www.instagram.com/direct/inbox/';
-    link.style.cssText = 'display:inline-block;background:#0D9488;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;padding:10px 20px;border-radius:10px;';
-    link.textContent = 'Open Direct Messages';
-
-    card.append(eyebrow, title, desc, link);
+    card.append(eyebrow, title, desc);
+    if (showDirectLink) {
+      const link = document.createElement('a');
+      link.href = 'https://www.instagram.com/direct/inbox/';
+      link.style.cssText = 'display:inline-block;background:#0D9488;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;padding:10px 20px;border-radius:10px;';
+      link.textContent = 'Open Direct Messages';
+      card.appendChild(link);
+    }
     div.appendChild(card);
     document.documentElement.appendChild(div);
     globalThis.chrome?.runtime?.sendMessage?.({
@@ -146,6 +149,15 @@
     }
     const ig = settings.instagram ?? {};
     applyCss(ig);
+
+    if (ig.blockEntireSite) {
+      showBlock(
+        'Instagram paused',
+        'Instagram is paused under your active Aperto policy. Return during your scheduled recreation allowance.',
+        { showDirectLink: false }
+      );
+      return;
+    }
 
     if (ig.blockReels && (location.pathname.startsWith('/reels') || location.pathname.startsWith('/reel/'))) {
       showBlock('Reels blocked', 'Instagram Reels are blocked to protect your focus. Messages and allowed profiles remain open.');

@@ -5,6 +5,7 @@
   const FALLBACK_SETTINGS = {
     enabled: true,
     youtube: {
+      blockEntireSite: false,
       blockShorts: true,
       hideHomeFeed: true,
       hideRecommendations: true,
@@ -72,7 +73,7 @@
     style.textContent = rules.join('\n');
   }
 
-  function showOverlay(heading, message) {
+  function showOverlay(heading, message, { showSubscriptionsLink = true } = {}) {
     if (document.getElementById(BANNER_ID)) return;
     const overlay = document.createElement('div');
     overlay.id = BANNER_ID;
@@ -93,12 +94,14 @@
     desc.style.cssText = 'color:#CBD5E1;font-size:14px;line-height:1.55;margin:0 0 24px;';
     desc.textContent = message;
 
-    const link = document.createElement('a');
-    link.href = 'https://www.youtube.com/feed/subscriptions';
-    link.style.cssText = 'display:inline-block;background:#0D9488;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;padding:10px 20px;border-radius:10px;';
-    link.textContent = 'Go to Subscriptions';
-
-    card.append(eyebrow, title, desc, link);
+    card.append(eyebrow, title, desc);
+    if (showSubscriptionsLink) {
+      const link = document.createElement('a');
+      link.href = 'https://www.youtube.com/feed/subscriptions';
+      link.style.cssText = 'display:inline-block;background:#0D9488;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;padding:10px 20px;border-radius:10px;';
+      link.textContent = 'Go to Subscriptions';
+      card.appendChild(link);
+    }
     overlay.appendChild(card);
     document.documentElement.appendChild(overlay);
     globalThis.chrome?.runtime?.sendMessage?.({
@@ -168,6 +171,15 @@
     }
     const yt = settings.youtube ?? {};
     applyCss(yt);
+
+    if (yt.blockEntireSite) {
+      showOverlay(
+        'YouTube paused',
+        'YouTube is paused under your active Aperto policy. Return during your scheduled recreation allowance.',
+        { showSubscriptionsLink: false }
+      );
+      return;
+    }
 
     if (yt.blockShorts && location.pathname.startsWith('/shorts/')) {
       showOverlay('Shorts blocked', 'YouTube Shorts are blocked while full educational videos remain accessible.');

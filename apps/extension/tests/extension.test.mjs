@@ -10,6 +10,8 @@ function createFakeDom(url, settings) {
   const elements = new Map();
   const appended = [];
   const messages = [];
+  const storageListeners = [];
+  let currentSettings = settings;
 
   function makeEl(tag) {
     const el = {
@@ -61,10 +63,10 @@ function createFakeDom(url, settings) {
     chrome: {
       storage: {
         local: {
-          get: (_key, cb) => cb({ apertoSettings: settings }),
+          get: (_key, cb) => cb({ apertoSettings: currentSettings }),
         },
         onChanged: {
-          addListener: () => {},
+          addListener: (fn) => storageListeners.push(fn),
         },
       },
       runtime: {
@@ -73,7 +75,16 @@ function createFakeDom(url, settings) {
     },
   };
 
-  return { sandbox, elements, appended, messages };
+  async function updateSettings(next) {
+    const oldValue = currentSettings;
+    currentSettings = next;
+    for (const fn of storageListeners) {
+      fn({ apertoSettings: { oldValue, newValue: next } }, 'local');
+    }
+    await new Promise((r) => setImmediate(r));
+  }
+
+  return { sandbox, elements, appended, messages, updateSettings };
 }
 
 test('MV3 manifest references existing scripts and popup with daemon loopback permission', () => {
@@ -428,4 +439,87 @@ test('content-youtube.js watch-page filtering enforces @handle blocklists, allow
     youtube: basePolicy,
   });
   assert.equal(neutralVideo.blocked, false, 'Unmatched regular watch page must stay open');
+});
+
+test('content-sites.js normalizes domain rules, uses reversible overlay, and reacts to storage.onChanged', async () => {
+  const code = fs.readFileSync(path.join(root, 'content-sites.js'), 'utf8');
+
+  const subdomain = createFakeDom('https://m.tiktok.com/@creator', {
+    enabled: true,
+    blockedDomains: [' HTTPS://WWW.TikTok.com/explore ', '*.reddit.com'],
+  });
+  vm.runInNewContext(code, subdomain.sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(subdomain.elements.has('aperto-site-overlay'), 'Normalized domain rule should block subdomain');
+  assert.equal(subdomain.messages.length, 1);
+
+  // Re-triggering with the site still blocked must not emit duplicate telemetry events.
+  await subdomain.updateSettings({
+    enabled: true,
+    blockedDomains: ['tiktok.com'],
+  });
+  assert.ok(subdomain.elements.has('aperto-site-overlay'));
+  assert.equal(subdomain.messages.length, 1, 'Duplicate block event must not be emitted while overlay is present');
+
+  // Disabling enforcement removes the overlay without wiping the page.
+  await subdomain.updateSettings({
+    enabled: false,
+    blockedDomains: ['tiktok.com'],
+  });
+  assert.equal(subdomain.elements.has('aperto-site-overlay'), false, 'Overlay should be removed when disabled');
+
+  // Re-enabling or removing the domain dynamically toggles the overlay.
+  await subdomain.updateSettings({
+    enabled: true,
+    blockedDomains: ['example.com'],
+  });
+  assert.equal(subdomain.elements.has('aperto-site-overlay'), false, 'Removed domain should stay accessible');
+
+  const falsePositive = createFakeDom('https://nottiktok.com/', {
+    enabled: true,
+    blockedDomains: ['tiktok.com'],
+  });
+  vm.runInNewContext(code, falsePositive.sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(falsePositive.elements.has('aperto-site-overlay'), false, 'Domain suffix must respect dot boundary');
+  assert.equal(falsePositive.messages.length, 0);
+});
+
+test('content-youtube.js and content-instagram.js enforce blockEntireSite when enabled', async () => {
+  const ytCode = fs.readFileSync(path.join(root, 'content-youtube.js'), 'utf8');
+  const ytBlocked = createFakeDom('https://www.youtube.com/watch?v=lecture1', {
+    enabled: true,
+    youtube: {
+      blockEntireSite: true,
+      blockShorts: false,
+      hideHomeFeed: false,
+      hideRecommendations: false,
+      disableAutoplay: false,
+      allowedChannels: ['MIT OpenCourseWare'],
+    },
+  });
+  vm.runInNewContext(ytCode, ytBlocked.sandbox);
+  await new Promise((r) => setImmediate(r));
+  const ytOverlay = ytBlocked.elements.get('aperto-focus-overlay');
+  assert.ok(ytOverlay, 'Expected full-site block overlay on YouTube');
+  const ytCardChildren = ytOverlay.children[0].children;
+  assert.equal(ytCardChildren[1].textContent, 'YouTube paused');
+  assert.equal(ytCardChildren.some((c) => c.tagName === 'A'), false, 'Should hide Subscriptions link when entire site is blocked');
+
+  const igCode = fs.readFileSync(path.join(root, 'content-instagram.js'), 'utf8');
+  const igBlocked = createFakeDom('https://www.instagram.com/direct/inbox/', {
+    enabled: true,
+    instagram: {
+      blockEntireSite: true,
+      blockReels: false,
+      blockExplore: false,
+    },
+  });
+  vm.runInNewContext(igCode, igBlocked.sandbox);
+  await new Promise((r) => setImmediate(r));
+  const igOverlay = igBlocked.elements.get('aperto-instagram-overlay');
+  assert.ok(igOverlay, 'Expected full-site block overlay on Instagram including DMs');
+  const igCardChildren = igOverlay.children[0].children;
+  assert.equal(igCardChildren[1].textContent, 'Instagram paused');
+  assert.equal(igCardChildren.some((c) => c.tagName === 'A'), false, 'Should hide DMs link when entire site is blocked');
 });
