@@ -534,3 +534,153 @@ test('content-youtube.js and content-instagram.js enforce blockEntireSite when e
   assert.equal(igCardChildren[1].textContent, 'Instagram paused');
   assert.equal(igCardChildren.some((c) => c.tagName === 'A'), false, 'Should hide DMs link when entire site is blocked');
 });
+
+test('content-instagram.js respects hideSuggestedPosts fallback parity directly', async () => {
+  const code = fs.readFileSync(path.join(root, 'content-instagram.js'), 'utf8');
+
+  const enabledViaAlias = createFakeDom('https://www.instagram.com/', {
+    enabled: true,
+    instagram: { blockReels: false, blockExplore: false, hideSuggestedPosts: true },
+  });
+  vm.runInNewContext(code, enabledViaAlias.sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(
+    enabledViaAlias.elements.get('aperto-instagram-rules')?.textContent.includes('Suggested for you'),
+    'hideSuggestedPosts: true should inject suggested-post CSS even when hideSuggested is omitted'
+  );
+
+  const disabledViaAlias = createFakeDom('https://www.instagram.com/', {
+    enabled: true,
+    instagram: { blockReels: false, blockExplore: false, hideSuggestedPosts: false },
+  });
+  vm.runInNewContext(code, disabledViaAlias.sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(
+    disabledViaAlias.elements.get('aperto-instagram-rules')?.textContent.includes('Suggested for you'),
+    false,
+    'hideSuggestedPosts: false should not inject suggested-post CSS'
+  );
+});
+
+test('popup.js supports blockedDomains quick-add/remove with normalization, Commitment Lock guard, and sync diagnostics', async () => {
+  const code = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
+  assert.equal(code.includes('.innerHTML'), false, 'popup.js must avoid innerHTML');
+  assert.ok(html.includes('id="syncMeta"'));
+  assert.ok(html.includes('id="domainForm"'));
+  assert.ok(html.includes('id="domainInput"'));
+  assert.ok(html.includes('id="domainList"'));
+  assert.ok(html.includes('id="domainError"'));
+
+  class FakeHTMLInputElement {}
+  const makeNode = (id, tag = 'div', isInput = false) => {
+    const base = isInput ? new FakeHTMLInputElement() : {};
+    return Object.assign(base, {
+      id,
+      tagName: tag.toUpperCase(),
+      checked: false,
+      disabled: false,
+      value: '',
+      title: '',
+      textContent: '',
+      className: '',
+      style: { display: '' },
+      children: [],
+      attributes: {},
+      listeners: {},
+      classList: { toggle() {} },
+      setAttribute(k, v) { this.attributes[k] = v; },
+      append(...els) { this.children.push(...els); },
+      replaceChildren(...els) { this.children = els; },
+      addEventListener(ev, fn) { this.listeners[ev] = fn; },
+    });
+  };
+
+  const nodes = new Map();
+  for (const id of ['enabled', 'ytBlockSite', 'ytShorts', 'ytHome', 'ytRecs', 'ytAuto', 'igBlockSite', 'igReels', 'igExplore', 'igSuggested', 'domainInput']) {
+    nodes.set(id, makeNode(id, 'input', true));
+  }
+  for (const id of ['statusDot', 'blockedCount', 'scheduleRow', 'scheduleMode', 'scheduleAllowance', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'domainForm', 'addDomainBtn', 'domainError', 'domainList']) {
+    nodes.set(id, makeNode(id));
+  }
+
+  let stored = {
+    enabled: true,
+    daemonConnected: true,
+    lastSyncedAt: '2026-12-31T16:30:00.000Z',
+    commitmentLocked: false,
+    blockedDomains: ['tiktok.com'],
+    youtube: {},
+    instagram: {},
+  };
+  let nextSyncResult = { ok: false, daemonConnected: false };
+
+  const sandbox = {
+    HTMLInputElement: FakeHTMLInputElement,
+    Date,
+    document: {
+      getElementById: (id) => nodes.get(id) ?? null,
+      createElement: (tag) => makeNode('', tag, false),
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+      },
+      runtime: {
+        sendMessage: (_msg, cb) => cb?.(nextSyncResult),
+      },
+    },
+  };
+
+  vm.runInNewContext(code, sandbox);
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(nodes.get('syncMeta').textContent.startsWith('Last synced:'), 'Connected daemon should show last synced time');
+  assert.equal(nodes.get('domainList').children.length, 1);
+  assert.equal(nodes.get('domainList').children[0].children[0].textContent, 'tiktok.com');
+  assert.equal(nodes.get('domainList').children[0].children[1].disabled, false);
+
+  // Invalid domain is rejected cleanly.
+  nodes.get('domainInput').value = 'not a domain';
+  await nodes.get('domainForm').listeners.submit({ preventDefault() {} });
+  assert.equal(stored.blockedDomains.length, 1);
+  assert.equal(nodes.get('domainError').style.display, 'block');
+
+  // Valid URL/wildcard is normalized and appended.
+  nodes.get('domainInput').value = 'HTTPS://WWW.Reddit.com/r/all';
+  await nodes.get('domainForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.blockedDomains], ['tiktok.com', 'reddit.com']);
+  assert.equal(nodes.get('domainInput').value, '');
+  assert.equal(nodes.get('domainError').style.display, 'none');
+
+  // Duplicate domain is rejected.
+  nodes.get('domainInput').value = '*.tiktok.com';
+  await nodes.get('domainForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.blockedDomains], ['tiktok.com', 'reddit.com']);
+  assert.ok(nodes.get('domainError').textContent.includes('already blocked'));
+
+  // Remove works while unlocked.
+  await nodes.get('domainList').children[0].children[1].listeners.click();
+  assert.deepEqual([...stored.blockedDomains], ['reddit.com']);
+
+  // Under Commitment Lock, remove is disabled & guarded while adding is still permitted.
+  stored = { ...stored, commitmentLocked: true };
+  nextSyncResult = { ok: false, daemonConnected: false };
+  await nodes.get('syncBtn').listeners.click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(nodes.get('syncMeta').textContent, 'Sync failed — keeping local policy');
+  assert.ok(nodes.get('syncMeta').className.includes('error'));
+
+  const removeBtn = nodes.get('domainList').children[0].children[1];
+  assert.equal(removeBtn.disabled, true);
+  await removeBtn.listeners.click();
+  assert.deepEqual([...stored.blockedDomains], ['reddit.com'], 'Locked policy must reject domain removal');
+  assert.ok(nodes.get('domainError').textContent.includes('Commitment Lock'));
+
+  nodes.get('domainInput').value = 'twitch.tv';
+  await nodes.get('domainForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual([...stored.blockedDomains], ['reddit.com', 'twitch.tv'], 'Locked policy still allows adding domains');
+});
