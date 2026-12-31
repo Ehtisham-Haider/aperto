@@ -12,6 +12,14 @@ function startMockDaemon(handlers) {
   return new Promise((resolve) => {
     const events = [];
     const server = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/v1/health') {
+        const result = handlers.health
+          ? handlers.health()
+          : { status: 200, body: { ok: true, service: 'aperto-daemon', version: '0.9.0', os: 'windows', arch: 'aarch64', enforcementEnabled: true, commitmentLocked: false } };
+        res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result.body));
+        return;
+      }
       if (req.method === 'GET' && req.url === '/api/v1/policy') {
         const result = handlers.policy();
         res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
@@ -407,6 +415,117 @@ test('background.js consumes daily allowance over loopback HTTP, validates bound
     assert.equal(offRes.offline, true);
     assert.equal(offRes.daemonConnected, false);
     assert.equal(ext.getStored().daemonConnected, false);
+  } finally {
+    try { await daemon.close(); } catch { /* already closed */ }
+  }
+});
+
+test('background.js checks daemon health and routes sync to custom loopback daemonUrl', async () => {
+  let healthCalls = 0;
+  let policyCalls = 0;
+  const daemon = await startMockDaemon({
+    health: () => {
+      healthCalls += 1;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          service: 'aperto-daemon',
+          version: '0.9.0',
+          os: 'linux',
+          arch: 'x86_64',
+          enforcementEnabled: true,
+          commitmentLocked: true,
+        },
+      };
+    },
+    policy: () => {
+      policyCalls += 1;
+      return {
+        status: 200,
+        body: {
+          enabled: true,
+          commitmentLocked: true,
+          youtube: { blockShorts: true },
+          instagram: { blockReels: true },
+          blockedDomains: ['reddit.com'],
+        },
+      };
+    },
+    schedule: () => ({
+      status: 200,
+      body: { activeMode: 'focus', restrictionsActive: true, allowanceRemainingMinutes: 0, dailyLimitMinutes: 30, usedMinutes: 30 },
+    }),
+  });
+
+  try {
+    // Load WITHOUT URL rewriting so routing must honor stored daemonUrl directly.
+    let stored = {
+      enabled: true,
+      daemonUrl: daemon.baseUrl,
+      daemonConnected: false,
+      commitmentLocked: false,
+      youtube: {},
+      instagram: {},
+      blockedDomains: [],
+      blockedDate: '2020-01-01',
+      blockedTodayCount: 0,
+    };
+    let messageListener = null;
+    vm.runInNewContext(bgCode, {
+      console,
+      Date,
+      URL,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      fetch: globalThis.fetch,
+      chrome: {
+        storage: {
+          local: {
+            get: async () => ({ apertoSettings: stored }),
+            set: async (obj) => { stored = obj.apertoSettings; },
+          },
+        },
+        alarms: { create() {}, onAlarm: { addListener() {} } },
+        runtime: {
+          onInstalled: { addListener() {} },
+          onMessage: { addListener(fn) { messageListener = fn; } },
+        },
+      },
+    });
+    const sendMessage = (msg) => new Promise((resolve) => {
+      messageListener(msg, {}, resolve);
+    });
+
+    // 1. Rejects non-loopback endpoint without issuing a request.
+    const rejected = await sendMessage({ type: 'APERTO_CHECK_DAEMON_HEALTH', daemonUrl: 'http://example.com:47321' });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.invalidUrl, true);
+    assert.equal(healthCalls, 0);
+
+    // 2. Checks /api/v1/health on configured loopback port.
+    const health = await sendMessage({ type: 'APERTO_CHECK_DAEMON_HEALTH', daemonUrl: daemon.baseUrl });
+    assert.equal(health.ok, true);
+    assert.equal(healthCalls, 1);
+    assert.equal(health.health.version, '0.9.0');
+    assert.equal(health.health.os, 'linux');
+    assert.equal(health.health.commitmentLocked, true);
+    assert.ok(Number.isFinite(health.latencyMs));
+
+    // 3. Sync routes directly to stored custom daemonUrl and preserves daemonUrl.
+    const syncRes = await sendMessage({ type: 'APERTO_SYNC_DAEMON' });
+    assert.equal(syncRes.ok, true);
+    assert.equal(policyCalls, 1);
+    assert.equal(stored.daemonUrl, daemon.baseUrl);
+    assert.deepEqual([...stored.blockedDomains], ['reddit.com']);
+
+    // 4. Offline health check reports unreachable cleanly.
+    await daemon.close();
+    const offHealth = await sendMessage({ type: 'APERTO_CHECK_DAEMON_HEALTH', daemonUrl: daemon.baseUrl });
+    assert.equal(offHealth.ok, false);
+    assert.equal(offHealth.offline, true);
+    assert.match(offHealth.error, /Cannot reach daemon/i);
   } finally {
     try { await daemon.close(); } catch { /* already closed */ }
   }

@@ -44,7 +44,10 @@
         "*://*.tiktok.com/*",
         "*://*.twitch.tv/*",
         "*://*.netflix.com/*",
-        "*://*.facebook.com/*"
+        "*://*.facebook.com/*",
+        "*://*.reddit.com/*",
+        "*://*.x.com/*",
+        "*://*.twitter.com/*"
       ],
       "js": ["content-sites.js"],
       "run_at": "document_start"
