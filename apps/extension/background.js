@@ -68,6 +68,73 @@ function mergeStringList(remoteList, fallbackList) {
     : (Array.isArray(fallbackList) ? fallbackList : []);
 }
 
+function mergeRemotePolicy(existing, remote, schedule) {
+  const counter = normalizeDailyCounter(existing);
+  const remoteYt = remote?.youtube && typeof remote.youtube === 'object' ? remote.youtube : {};
+  const remoteIg = remote?.instagram && typeof remote.instagram === 'object' ? remote.instagram : {};
+  const remoteHideSuggested = typeof remoteIg.hideSuggestedPosts === 'boolean'
+    ? remoteIg.hideSuggestedPosts
+    : (typeof remoteIg.hideSuggested === 'boolean' ? remoteIg.hideSuggested : Boolean(existing.instagram?.hideSuggested ?? existing.instagram?.hideSuggestedPosts));
+  return {
+    ...existing,
+    ...counter,
+    enabled: typeof remote?.enabled === 'boolean' ? remote.enabled : existing.enabled,
+    youtube: {
+      ...existing.youtube,
+      ...remoteYt,
+      blockEntireSite: typeof remoteYt.blockEntireSite === 'boolean' ? remoteYt.blockEntireSite : Boolean(existing.youtube?.blockEntireSite),
+      allowedChannels: mergeStringList(remoteYt.allowedChannels, existing.youtube?.allowedChannels),
+      blockedChannels: mergeStringList(remoteYt.blockedChannels, existing.youtube?.blockedChannels),
+      allowedKeywords: mergeStringList(remoteYt.allowedKeywords, existing.youtube?.allowedKeywords),
+      blockedKeywords: mergeStringList(remoteYt.blockedKeywords, existing.youtube?.blockedKeywords),
+    },
+    instagram: {
+      ...existing.instagram,
+      ...remoteIg,
+      blockEntireSite: typeof remoteIg.blockEntireSite === 'boolean' ? remoteIg.blockEntireSite : Boolean(existing.instagram?.blockEntireSite),
+      hideSuggested: Boolean(remoteHideSuggested),
+      hideSuggestedPosts: Boolean(remoteHideSuggested),
+      allowedAccounts: mergeStringList(remoteIg.allowedAccounts, existing.instagram?.allowedAccounts),
+      blockedAccounts: mergeStringList(remoteIg.blockedAccounts, existing.instagram?.blockedAccounts),
+    },
+    blockedDomains: mergeStringList(remote?.blockedDomains, existing.blockedDomains),
+    commitmentLocked: typeof remote?.commitmentLocked === 'boolean' ? remote.commitmentLocked : Boolean(existing.commitmentLocked),
+    schedule,
+    daemonConnected: true,
+    lastSyncedAt: new Date().toISOString(),
+  };
+}
+
+function buildPolicyPayload(settings) {
+  const yt = settings?.youtube && typeof settings.youtube === 'object' ? settings.youtube : {};
+  const ig = settings?.instagram && typeof settings.instagram === 'object' ? settings.instagram : {};
+  const hideSuggested = Boolean(ig.hideSuggestedPosts ?? ig.hideSuggested);
+  return {
+    enabled: Boolean(settings?.enabled),
+    youtube: {
+      blockEntireSite: Boolean(yt.blockEntireSite),
+      blockShorts: Boolean(yt.blockShorts),
+      hideHomeFeed: Boolean(yt.hideHomeFeed),
+      hideRecommendations: Boolean(yt.hideRecommendations),
+      disableAutoplay: Boolean(yt.disableAutoplay),
+      allowedChannels: mergeStringList(yt.allowedChannels, []),
+      blockedChannels: mergeStringList(yt.blockedChannels, []),
+      allowedKeywords: mergeStringList(yt.allowedKeywords, []),
+      blockedKeywords: mergeStringList(yt.blockedKeywords, []),
+    },
+    instagram: {
+      blockEntireSite: Boolean(ig.blockEntireSite),
+      blockReels: Boolean(ig.blockReels),
+      blockExplore: Boolean(ig.blockExplore),
+      hideSuggested,
+      hideSuggestedPosts: hideSuggested,
+      allowedAccounts: mergeStringList(ig.allowedAccounts, []),
+      blockedAccounts: mergeStringList(ig.blockedAccounts, []),
+    },
+    blockedDomains: mergeStringList(settings?.blockedDomains, []),
+  };
+}
+
 async function syncFromDaemon() {
   try {
     const res = await fetchWithTimeout(DAEMON_POLICY_URL, {}, 1500);
@@ -79,40 +146,7 @@ async function syncFromDaemon() {
       const schedRes = await fetchWithTimeout(DAEMON_SCHEDULE_URL, {}, 1000);
       if (schedRes.ok) schedule = await schedRes.json();
     } catch { /* keep prior schedule state */ }
-    const counter = normalizeDailyCounter(existing);
-    const remoteYt = remote.youtube && typeof remote.youtube === 'object' ? remote.youtube : {};
-    const remoteIg = remote.instagram && typeof remote.instagram === 'object' ? remote.instagram : {};
-    const remoteHideSuggested = typeof remoteIg.hideSuggestedPosts === 'boolean'
-      ? remoteIg.hideSuggestedPosts
-      : (typeof remoteIg.hideSuggested === 'boolean' ? remoteIg.hideSuggested : Boolean(existing.instagram?.hideSuggested ?? existing.instagram?.hideSuggestedPosts));
-    const merged = {
-      ...existing,
-      ...counter,
-      enabled: typeof remote.enabled === 'boolean' ? remote.enabled : existing.enabled,
-      youtube: {
-        ...existing.youtube,
-        ...remoteYt,
-        blockEntireSite: typeof remoteYt.blockEntireSite === 'boolean' ? remoteYt.blockEntireSite : Boolean(existing.youtube?.blockEntireSite),
-        allowedChannels: mergeStringList(remoteYt.allowedChannels, existing.youtube?.allowedChannels),
-        blockedChannels: mergeStringList(remoteYt.blockedChannels, existing.youtube?.blockedChannels),
-        allowedKeywords: mergeStringList(remoteYt.allowedKeywords, existing.youtube?.allowedKeywords),
-        blockedKeywords: mergeStringList(remoteYt.blockedKeywords, existing.youtube?.blockedKeywords),
-      },
-      instagram: {
-        ...existing.instagram,
-        ...remoteIg,
-        blockEntireSite: typeof remoteIg.blockEntireSite === 'boolean' ? remoteIg.blockEntireSite : Boolean(existing.instagram?.blockEntireSite),
-        hideSuggested: Boolean(remoteHideSuggested),
-        hideSuggestedPosts: Boolean(remoteHideSuggested),
-        allowedAccounts: mergeStringList(remoteIg.allowedAccounts, existing.instagram?.allowedAccounts),
-        blockedAccounts: mergeStringList(remoteIg.blockedAccounts, existing.instagram?.blockedAccounts),
-      },
-      blockedDomains: mergeStringList(remote.blockedDomains, existing.blockedDomains),
-      commitmentLocked: Boolean(remote.commitmentLocked),
-      schedule,
-      daemonConnected: true,
-      lastSyncedAt: new Date().toISOString(),
-    };
+    const merged = mergeRemotePolicy(existing, remote, schedule);
     await chrome.storage.local.set({ apertoSettings: merged });
     return { ok: true, daemonConnected: true };
   } catch {
@@ -121,6 +155,58 @@ async function syncFromDaemon() {
     const counter = normalizeDailyCounter(existing);
     await chrome.storage.local.set({ apertoSettings: { ...existing, ...counter, daemonConnected: false } });
     return { ok: false, daemonConnected: false };
+  }
+}
+
+async function pushPolicyToDaemon(candidateSettings) {
+  const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
+  const source = candidateSettings && typeof candidateSettings === 'object' ? candidateSettings : existing;
+  const payload = buildPolicyPayload(source);
+  try {
+    const res = await fetchWithTimeout(
+      DAEMON_POLICY_URL,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      1500
+    );
+    let body = {};
+    try { body = await res.json(); } catch { body = {}; }
+    if (res.status === 403) {
+      // Authoritative Commitment Lock rejection: roll local storage back to daemon state.
+      await syncFromDaemon();
+      return {
+        ok: false,
+        status: 403,
+        locked: true,
+        daemonConnected: true,
+        error: body?.error || 'Commitment Lock is active. Weakening policy requires a release token.',
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        locked: false,
+        daemonConnected: true,
+        error: body?.error || `HTTP ${res.status}`,
+      };
+    }
+    const merged = mergeRemotePolicy(
+      { ...existing, ...source },
+      body && typeof body === 'object' && ('enabled' in body || 'youtube' in body || 'instagram' in body || 'blockedDomains' in body)
+        ? body
+        : payload,
+      existing.schedule ?? null
+    );
+    await chrome.storage.local.set({ apertoSettings: merged });
+    return { ok: true, status: res.status, daemonConnected: true };
+  } catch {
+    const counter = normalizeDailyCounter(existing);
+    await chrome.storage.local.set({ apertoSettings: { ...existing, ...source, ...counter, daemonConnected: false } });
+    return { ok: false, offline: true, daemonConnected: false };
   }
 }
 
@@ -178,6 +264,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'APERTO_SYNC_DAEMON') {
     syncFromDaemon().then(sendResponse);
+    return true;
+  }
+  if (message?.type === 'APERTO_PUSH_POLICY') {
+    pushPolicyToDaemon(message?.settings).then(sendResponse);
     return true;
   }
   return false;

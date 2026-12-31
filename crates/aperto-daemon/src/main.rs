@@ -228,6 +228,133 @@ struct ConsumeRequest {
     minutes: u32,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct YouTubePolicyUpdate {
+    block_entire_site: Option<bool>,
+    block_shorts: Option<bool>,
+    hide_home_feed: Option<bool>,
+    hide_recommendations: Option<bool>,
+    disable_autoplay: Option<bool>,
+    block_gaming: Option<bool>,
+    block_entertainment: Option<bool>,
+    allow_educational: Option<bool>,
+    allow_programming: Option<bool>,
+    allowed_channels: Option<Vec<String>>,
+    blocked_channels: Option<Vec<String>>,
+    allowed_keywords: Option<Vec<String>>,
+    blocked_keywords: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct InstagramPolicyUpdate {
+    block_entire_site: Option<bool>,
+    block_reels: Option<bool>,
+    block_explore: Option<bool>,
+    hide_suggested_posts: Option<bool>,
+    hide_suggested: Option<bool>,
+    allowed_accounts: Option<Vec<String>>,
+    blocked_accounts: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PolicyUpdateRequest {
+    enabled: Option<bool>,
+    youtube: Option<YouTubePolicyUpdate>,
+    instagram: Option<InstagramPolicyUpdate>,
+    blocked_domains: Option<Vec<String>>,
+}
+
+fn normalize_policy_list(list: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in list {
+        let trimmed = item.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+fn apply_policy_update(current: &ApertoConfig, req: PolicyUpdateRequest) -> ApertoConfig {
+    let mut next = current.clone();
+    if let Some(enabled) = req.enabled {
+        next.enabled = enabled;
+    }
+    if let Some(yt) = req.youtube {
+        if let Some(v) = yt.block_entire_site {
+            next.youtube.block_entire_site = v;
+        }
+        if let Some(v) = yt.block_shorts {
+            next.youtube.block_shorts = v;
+        }
+        if let Some(v) = yt.hide_home_feed {
+            next.youtube.hide_home_feed = v;
+        }
+        if let Some(v) = yt.hide_recommendations {
+            next.youtube.hide_recommendations = v;
+        }
+        if let Some(v) = yt.disable_autoplay {
+            next.youtube.disable_autoplay = v;
+        }
+        if let Some(v) = yt.block_gaming {
+            next.youtube.block_gaming = v;
+        }
+        if let Some(v) = yt.block_entertainment {
+            next.youtube.block_entertainment = v;
+        }
+        if let Some(v) = yt.allow_educational {
+            next.youtube.allow_educational = v;
+        }
+        if let Some(v) = yt.allow_programming {
+            next.youtube.allow_programming = v;
+        }
+        if let Some(list) = yt.allowed_channels {
+            next.youtube.allowed_channels = normalize_policy_list(list);
+        }
+        if let Some(list) = yt.blocked_channels {
+            next.youtube.blocked_channels = normalize_policy_list(list);
+        }
+        if let Some(list) = yt.allowed_keywords {
+            next.youtube.allowed_keywords = normalize_policy_list(list);
+        }
+        if let Some(list) = yt.blocked_keywords {
+            next.youtube.blocked_keywords = normalize_policy_list(list);
+        }
+    }
+    if let Some(ig) = req.instagram {
+        if let Some(v) = ig.block_entire_site {
+            next.instagram.block_entire_site = v;
+        }
+        if let Some(v) = ig.block_reels {
+            next.instagram.block_reels = v;
+        }
+        if let Some(v) = ig.block_explore {
+            next.instagram.block_explore = v;
+        }
+        if let Some(v) = ig.hide_suggested_posts.or(ig.hide_suggested) {
+            next.instagram.hide_suggested_posts = v;
+        }
+        if let Some(list) = ig.allowed_accounts {
+            next.instagram.allowed_accounts = normalize_policy_list(list);
+        }
+        if let Some(list) = ig.blocked_accounts {
+            next.instagram.blocked_accounts = normalize_policy_list(list);
+        }
+    }
+    if let Some(domains) = req.blocked_domains {
+        next.blocked_domains = normalize_policy_list(domains);
+    }
+    next
+}
+
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, String)> {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let mut data = Vec::with_capacity(4096);
@@ -462,6 +589,80 @@ fn handle_request(
                 "instagram": cfg.instagram,
                 "blockedDomains": cfg.blocked_domains,
                 "commitmentLocked": cfg.commitment.as_ref().map(|c| is_commitment_locked(c, Utc::now())).unwrap_or(false),
+                "source": "aperto-daemon",
+            })
+            .to_string();
+            send_json(&mut stream, "200 OK", &resp, origin_ref);
+        }
+        ("PUT", "/api/v1/policy") => {
+            let req: PolicyUpdateRequest = match serde_json::from_str(body) {
+                Ok(r) => r,
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({ "ok": false, "error": format!("Invalid policy JSON: {e}") }).to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
+            };
+            let mut cfg = state.lock().unwrap();
+            let next = apply_policy_update(&cfg, req);
+            if let Some(bad) = next
+                .blocked_domains
+                .iter()
+                .find(|d| !hosts::is_valid_block_domain(&aperto_core::extract_hostname(d)))
+            {
+                send_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &serde_json::json!({
+                        "ok": false,
+                        "error": format!("Invalid blocked domain entry: {bad}")
+                    })
+                    .to_string(),
+                    origin_ref,
+                );
+                return;
+            }
+            let locked = cfg
+                .commitment
+                .as_ref()
+                .map(|c| is_commitment_locked(c, Utc::now()))
+                .unwrap_or(false);
+            if locked {
+                if let Some(reason) = is_weakening_locked_config(&cfg, &next) {
+                    send_json(
+                        &mut stream,
+                        "403 Forbidden",
+                        &serde_json::json!({
+                            "ok": false,
+                            "error": reason
+                        })
+                        .to_string(),
+                        origin_ref,
+                    );
+                    return;
+                }
+            }
+            if let Err(e) = save_atomic(&config_path, &next) {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "ok": false, "error": e }).to_string(),
+                    origin_ref,
+                );
+                return;
+            }
+            *cfg = next;
+            let resp = serde_json::json!({
+                "ok": true,
+                "enabled": cfg.enabled,
+                "youtube": cfg.youtube,
+                "instagram": cfg.instagram,
+                "blockedDomains": cfg.blocked_domains,
+                "commitmentLocked": locked,
                 "source": "aperto-daemon",
             })
             .to_string();
@@ -1230,5 +1431,37 @@ mod tests {
         let mut expanded_app = current.clone();
         expanded_app.app_rules[0].identifiers.push("extra.exe".into());
         assert!(is_weakening_locked_config(&current, &expanded_app).is_none());
+    }
+
+    #[test]
+    fn apply_policy_update_merges_partial_fields_and_preserves_unrelated_config() {
+        let current = ApertoConfig::default();
+        let req: PolicyUpdateRequest = serde_json::from_str(
+            r#"{
+                "youtube": {
+                    "blockShorts": true,
+                    "blockedChannels": [" @Distraction ", "@distraction", ""],
+                    "allowedKeywords": ["rust", "tutorial"]
+                },
+                "instagram": {
+                    "hideSuggested": false,
+                    "blockedAccounts": ["spam_acc"]
+                },
+                "blockedDomains": ["reddit.com", "REDDIT.COM", "tiktok.com"]
+            }"#,
+        )
+        .unwrap();
+
+        let next = apply_policy_update(&current, req);
+        assert_eq!(next.enabled, current.enabled);
+        assert_eq!(next.app_rules.len(), current.app_rules.len());
+        assert_eq!(next.schedule_windows.len(), current.schedule_windows.len());
+        assert_eq!(next.youtube.block_gaming, current.youtube.block_gaming);
+        assert_eq!(next.youtube.allow_educational, current.youtube.allow_educational);
+        assert_eq!(next.youtube.blocked_channels, vec!["@Distraction"]);
+        assert_eq!(next.youtube.allowed_keywords, vec!["rust", "tutorial"]);
+        assert!(!next.instagram.hide_suggested_posts);
+        assert_eq!(next.instagram.blocked_accounts, vec!["spam_acc"]);
+        assert_eq!(next.blocked_domains, vec!["reddit.com", "tiktok.com"]);
     }
 }

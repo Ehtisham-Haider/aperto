@@ -18,6 +18,19 @@ function startMockDaemon(handlers) {
         res.end(JSON.stringify(result.body));
         return;
       }
+      if (req.method === 'PUT' && req.url === '/api/v1/policy') {
+        let raw = '';
+        req.on('data', (chunk) => { raw += chunk; });
+        req.on('end', () => {
+          const payload = JSON.parse(raw || '{}');
+          const result = handlers.updatePolicy
+            ? handlers.updatePolicy(payload)
+            : { status: 404, body: { error: 'Not implemented' } };
+          res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result.body));
+        });
+        return;
+      }
       if (req.method === 'GET' && req.url === '/api/v1/schedule') {
         const result = handlers.schedule();
         res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
@@ -200,5 +213,116 @@ test('background.js syncs policy & schedule over loopback HTTP, reports blocked 
     assert.deepEqual([...s.blockedDomains], ['tiktok.com', 'reddit.com']);
   } finally {
     await daemon.close();
+  }
+});
+
+test('background.js pushes policy updates over loopback HTTP, rolls back on 403 Commitment Lock, and preserves edits offline', async () => {
+  let daemonState = {
+    enabled: true,
+    youtube: {
+      blockEntireSite: false,
+      blockShorts: true,
+      hideHomeFeed: true,
+      hideRecommendations: true,
+      disableAutoplay: true,
+      allowedChannels: ['3Blue1Brown'],
+      blockedChannels: [],
+      allowedKeywords: ['tutorial'],
+      blockedKeywords: ['prank'],
+    },
+    instagram: {
+      blockEntireSite: false,
+      blockReels: true,
+      blockExplore: true,
+      hideSuggestedPosts: true,
+      allowedAccounts: [],
+      blockedAccounts: [],
+    },
+    blockedDomains: ['tiktok.com'],
+    commitmentLocked: false,
+    source: 'aperto-daemon',
+  };
+  let lastPutPayload = null;
+  let putStatus = 200;
+
+  const daemon = await startMockDaemon({
+    policy: () => ({ status: 200, body: daemonState }),
+    updatePolicy: (payload) => {
+      lastPutPayload = payload;
+      if (putStatus === 403) {
+        return {
+          status: 403,
+          body: { ok: false, error: 'Commitment Lock is active. Removing blocked domains requires a release token.' },
+        };
+      }
+      daemonState = {
+        ...daemonState,
+        enabled: payload.enabled,
+        youtube: { ...daemonState.youtube, ...payload.youtube },
+        instagram: { ...daemonState.instagram, ...payload.instagram, hideSuggestedPosts: payload.instagram.hideSuggestedPosts },
+        blockedDomains: payload.blockedDomains,
+      };
+      return { status: 200, body: { ok: true, ...daemonState } };
+    },
+    schedule: () => ({
+      status: 200,
+      body: { activeMode: 'focus', restrictionsActive: true, allowanceRemainingMinutes: 20, dailyLimitMinutes: 30, usedMinutes: 10 },
+    }),
+  });
+
+  try {
+    const ext = loadBackgroundWithLoopback(daemon.baseUrl, {
+      ...daemonState,
+      daemonConnected: true,
+      lastSyncedAt: null,
+      blockedDate: '2020-01-01',
+      blockedTodayCount: 0,
+    });
+
+    // 1. Successful push updates daemon and preserves hideSuggested/hideSuggestedPosts parity.
+    const pushRes = await ext.sendMessage({
+      type: 'APERTO_PUSH_POLICY',
+      settings: {
+        ...daemonState,
+        instagram: { ...daemonState.instagram, hideSuggested: false, hideSuggestedPosts: false },
+        blockedDomains: ['tiktok.com', ' reddit.com '],
+      },
+    });
+    assert.equal(pushRes.ok, true);
+    assert.equal(pushRes.daemonConnected, true);
+    assert.deepEqual([...lastPutPayload.blockedDomains], ['tiktok.com', 'reddit.com']);
+    assert.equal(lastPutPayload.instagram.hideSuggested, false);
+    assert.equal(lastPutPayload.instagram.hideSuggestedPosts, false);
+    assert.deepEqual([...daemonState.blockedDomains], ['tiktok.com', 'reddit.com']);
+    assert.equal(ext.getStored().daemonConnected, true);
+    assert.ok(ext.getStored().lastSyncedAt);
+
+    // 2. 403 Commitment Lock rejection rolls local storage back to daemon's authoritative locked state.
+    daemonState = { ...daemonState, commitmentLocked: true };
+    putStatus = 403;
+    const lockRes = await ext.sendMessage({
+      type: 'APERTO_PUSH_POLICY',
+      settings: { ...daemonState, blockedDomains: [] },
+    });
+    assert.equal(lockRes.ok, false);
+    assert.equal(lockRes.status, 403);
+    assert.equal(lockRes.locked, true);
+    assert.match(lockRes.error, /Commitment Lock/i);
+    assert.deepEqual([...ext.getStored().blockedDomains], ['tiktok.com', 'reddit.com']);
+    assert.equal(ext.getStored().commitmentLocked, true);
+
+    // 3. Offline push failure preserves local edits and marks daemon disconnected.
+    await daemon.close();
+    const offlineRes = await ext.sendMessage({
+      type: 'APERTO_PUSH_POLICY',
+      settings: { ...daemonState, blockedDomains: ['tiktok.com', 'reddit.com', 'x.com'] },
+    });
+    assert.equal(offlineRes.ok, false);
+    assert.equal(offlineRes.offline, true);
+    assert.equal(offlineRes.daemonConnected, false);
+    assert.equal(ext.getStored().daemonConnected, false);
+    assert.deepEqual([...ext.getStored().blockedDomains], ['tiktok.com', 'reddit.com', 'x.com']);
+  } finally {
+    try { await daemon.close(); } catch { /* already closed */ }
   }
 });

@@ -796,6 +796,7 @@ test('options.js manages YouTube/Instagram/domain filter lists with normalizatio
     blockedDomains: ['tiktok.com'],
   };
   const storageListeners = [];
+  const sentMessages = [];
 
   vm.runInNewContext(code, {
     Date,
@@ -814,7 +815,8 @@ test('options.js manages YouTube/Instagram/domain filter lists with normalizatio
         },
       },
       runtime: {
-        sendMessage: (_msg, cb) => {
+        sendMessage: (msg, cb) => {
+          sentMessages.push(msg?.type);
           stored = { ...stored, daemonConnected: true, lastSyncedAt: '2026-12-31T18:00:00.000Z' };
           cb?.({ ok: true, daemonConnected: true });
         },
@@ -889,8 +891,124 @@ test('options.js manages YouTube/Instagram/domain filter lists with normalizatio
   assert.deepEqual([...stored.youtube.blockedChannels], ['DramaChannel', '@more_noise']);
 
   // Daemon sync button updates header status.
+  assert.ok(sentMessages.includes('APERTO_PUSH_POLICY'), 'List edits should push policy to daemon');
   nodes.get('syncBtn').listeners.click();
   await new Promise((r) => setImmediate(r));
   assert.equal(nodes.get('daemonBadge').textContent, 'Daemon Connected');
   assert.ok(nodes.get('syncMeta').textContent.includes('Connected to local daemon'));
+});
+
+test('popup.js and options.js surface daemon 403 Commitment Lock rejections and reload rolled-back state', async () => {
+  // Popup 403 rollback test
+  {
+    const code = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+    class FakeHTMLInputElement {}
+    const makeNode = (id, isInput = false) => Object.assign(isInput ? new FakeHTMLInputElement() : {}, {
+      id, checked: false, disabled: false, value: '', title: '', textContent: '', className: '',
+      style: { display: '' }, children: [], listeners: {},
+      classList: { toggle() {} }, setAttribute() {},
+      append(...els) { this.children.push(...els); },
+      replaceChildren(...els) { this.children = els; },
+      addEventListener(ev, fn) { this.listeners[ev] = fn; },
+    });
+    const nodes = new Map();
+    for (const id of ['enabled', 'ytBlockSite', 'ytShorts', 'ytHome', 'ytRecs', 'ytAuto', 'igBlockSite', 'igReels', 'igExplore', 'igSuggested', 'domainInput']) {
+      nodes.set(id, makeNode(id, true));
+    }
+    for (const id of ['statusDot', 'blockedCount', 'scheduleRow', 'scheduleMode', 'scheduleAllowance', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'domainForm', 'addDomainBtn', 'domainError', 'domainList', 'optionsBtn']) {
+      nodes.set(id, makeNode(id, false));
+    }
+    const authoritative = {
+      enabled: true, daemonConnected: true, lastSyncedAt: '2026-12-31T18:00:00.000Z',
+      commitmentLocked: true, youtube: { blockShorts: true }, instagram: { blockReels: true },
+      blockedDomains: ['tiktok.com'],
+    };
+    let stored = { ...authoritative, commitmentLocked: false };
+    vm.runInNewContext(code, {
+      HTMLInputElement: FakeHTMLInputElement,
+      Date,
+      document: { getElementById: (id) => nodes.get(id) ?? null, createElement: () => makeNode('') },
+      chrome: {
+        storage: {
+          local: {
+            get: async () => ({ apertoSettings: stored }),
+            set: async (obj) => { stored = obj.apertoSettings; },
+          },
+        },
+        runtime: {
+          sendMessage: (msg, cb) => {
+            if (msg?.type === 'APERTO_PUSH_POLICY') {
+              stored = authoritative; // simulate background rollback via syncFromDaemon
+              cb?.({ ok: false, status: 403, locked: true, error: 'Commitment Lock is active on daemon.' });
+            }
+          },
+        },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    await nodes.get('domainList').children[0].children[1].listeners.click();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual([...stored.blockedDomains], ['tiktok.com']);
+    assert.equal(stored.commitmentLocked, true);
+    assert.ok(nodes.get('domainError').textContent.includes('Commitment Lock'));
+    assert.ok(nodes.get('syncMeta').textContent.includes('Commitment Lock'));
+  }
+
+  // Options 403 rollback test
+  {
+    const code = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
+    const makeNode = (id = '') => ({
+      id, disabled: false, value: '', title: '', textContent: '', className: '',
+      style: { display: '' }, children: [], listeners: {},
+      classList: { toggle() {} }, setAttribute() {},
+      append(...els) { this.children.push(...els); },
+      replaceChildren(...els) { this.children = els; },
+      addEventListener(ev, fn) { this.listeners[ev] = fn; },
+    });
+    const nodes = new Map();
+    for (const id of ['statusDot', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'lockNotice']) {
+      nodes.set(id, makeNode(id));
+    }
+    for (const prefix of ['ytAllowedChannels', 'ytBlockedChannels', 'ytAllowedKeywords', 'ytBlockedKeywords', 'igAllowedAccounts', 'igBlockedAccounts', 'blockedDomains']) {
+      for (const suffix of ['Form', 'Input', 'Add', 'Error', 'List']) {
+        nodes.set(`${prefix}${suffix}`, makeNode(`${prefix}${suffix}`));
+      }
+    }
+    const authoritative = {
+      enabled: true, daemonConnected: true, lastSyncedAt: '2026-12-31T18:00:00.000Z',
+      commitmentLocked: true,
+      youtube: { allowedChannels: [], blockedChannels: ['Drama'], allowedKeywords: [], blockedKeywords: [] },
+      instagram: { allowedAccounts: [], blockedAccounts: [] },
+      blockedDomains: ['tiktok.com'],
+    };
+    let stored = { ...authoritative, commitmentLocked: false };
+    vm.runInNewContext(code, {
+      Date,
+      document: { getElementById: (id) => nodes.get(id) ?? null, createElement: () => makeNode('') },
+      chrome: {
+        storage: {
+          local: {
+            get: async () => ({ apertoSettings: stored }),
+            set: async (obj) => { stored = obj.apertoSettings; },
+          },
+          onChanged: { addListener() {} },
+        },
+        runtime: {
+          sendMessage: (msg, cb) => {
+            if (msg?.type === 'APERTO_PUSH_POLICY') {
+              stored = authoritative;
+              cb?.({ ok: false, status: 403, locked: true, error: 'Commitment Lock is active on daemon.' });
+            }
+          },
+        },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    await nodes.get('ytBlockedChannelsList').children[0].children[1].listeners.click();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual([...stored.youtube.blockedChannels], ['Drama']);
+    assert.equal(stored.commitmentLocked, true);
+    assert.ok(nodes.get('ytBlockedChannelsError').textContent.includes('Commitment Lock'));
+    assert.ok(nodes.get('syncMeta').textContent.includes('Commitment Lock'));
+  }
 });
