@@ -283,7 +283,7 @@ test('popup.js locks active toggles under Commitment Lock, shows schedule status
   await new Promise((r) => setImmediate(r));
 
   assert.equal(nodes.get('blockedCount').textContent, '0', 'Stale blockedDate should display 0');
-  assert.equal(nodes.get('scheduleRow').style.display, 'flex');
+  assert.equal(nodes.get('scheduleRow').style.display, 'grid');
   assert.equal(nodes.get('scheduleMode').textContent, 'Mode: Focus');
   assert.equal(nodes.get('scheduleAllowance').textContent, '20/30m left');
   assert.equal(nodes.get('lockBadge').style.display, 'inline-block');
@@ -1011,4 +1011,193 @@ test('popup.js and options.js surface daemon 403 Commitment Lock rejections and 
     assert.ok(nodes.get('ytBlockedChannelsError').textContent.includes('Commitment Lock'));
     assert.ok(nodes.get('syncMeta').textContent.includes('Commitment Lock'));
   }
+});
+
+test('popup.js wires +5m/+15m allowance consume buttons and disables them when offline or exhausted', async () => {
+  const code = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  class FakeHTMLInputElement {}
+  const makeNode = (id, isInput = false) => Object.assign(isInput ? new FakeHTMLInputElement() : {}, {
+    id, checked: false, disabled: false, value: '', title: '', textContent: '', className: '',
+    style: { display: '' }, children: [], listeners: {},
+    classList: { toggle() {} }, setAttribute() {},
+    append(...els) { this.children.push(...els); },
+    replaceChildren(...els) { this.children = els; },
+    addEventListener(ev, fn) { this.listeners[ev] = fn; },
+  });
+  const nodes = new Map();
+  for (const id of ['enabled', 'ytBlockSite', 'ytShorts', 'ytHome', 'ytRecs', 'ytAuto', 'igBlockSite', 'igReels', 'igExplore', 'igSuggested', 'domainInput']) {
+    nodes.set(id, makeNode(id, true));
+  }
+  for (const id of ['statusDot', 'blockedCount', 'scheduleRow', 'scheduleMode', 'scheduleAllowance', 'consume5Btn', 'consume15Btn', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'domainForm', 'addDomainBtn', 'domainError', 'domainList', 'optionsBtn']) {
+    nodes.set(id, makeNode(id, false));
+  }
+  let stored = {
+    enabled: true,
+    daemonConnected: true,
+    lastSyncedAt: '2026-12-31T18:00:00.000Z',
+    commitmentLocked: false,
+    youtube: { blockShorts: true },
+    instagram: { blockReels: true },
+    blockedDomains: ['tiktok.com'],
+    schedule: { activeMode: 'recreation', restrictionsActive: false, allowanceRemainingMinutes: 5, dailyLimitMinutes: 30, usedMinutes: 25 },
+  };
+  const messages = [];
+  vm.runInNewContext(code, {
+    HTMLInputElement: FakeHTMLInputElement,
+    Date,
+    document: { getElementById: (id) => nodes.get(id) ?? null, createElement: () => makeNode('') },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+      },
+      runtime: {
+        sendMessage: (msg, cb) => {
+          messages.push(msg);
+          if (msg?.type === 'APERTO_CONSUME_ALLOWANCE') {
+            const nextRem = Math.max(0, stored.schedule.allowanceRemainingMinutes - msg.minutes);
+            stored = {
+              ...stored,
+              schedule: { ...stored.schedule, activeMode: nextRem === 0 ? 'focus' : 'recreation', restrictionsActive: nextRem === 0, allowanceRemainingMinutes: nextRem, usedMinutes: stored.schedule.usedMinutes + msg.minutes },
+            };
+            cb?.({ ok: true, daemonConnected: true, schedule: stored.schedule });
+          }
+        },
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(nodes.get('consume5Btn').disabled, false);
+  assert.equal(nodes.get('consume15Btn').disabled, false);
+  assert.equal(nodes.get('scheduleRow').style.display, 'grid');
+
+  nodes.get('consume5Btn').listeners.click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual({ ...messages[0] }, { type: 'APERTO_CONSUME_ALLOWANCE', minutes: 5 });
+  assert.equal(nodes.get('scheduleAllowance').textContent, '0/30m left');
+  assert.equal(nodes.get('scheduleMode').textContent, 'Mode: Focus');
+  assert.equal(nodes.get('consume5Btn').disabled, true, 'Buttons must disable once allowance reaches 0');
+  assert.equal(nodes.get('consume15Btn').disabled, true);
+  assert.match(nodes.get('syncMeta').textContent, /Logged 5m — 0\/30m left/);
+});
+
+test('options.js exports policy JSON, normalizes daemon-format imports, and blocks weakening imports under Commitment Lock', async () => {
+  const code = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
+  const makeNode = (id = '') => ({
+    id, disabled: false, value: '', title: '', textContent: '', className: '',
+    href: '', download: '',
+    style: { display: '', color: '' }, children: [], listeners: {},
+    classList: { toggle() {} }, setAttribute() {}, click() { this.clicked = true; },
+    append(...els) { this.children.push(...els); },
+    replaceChildren(...els) { this.children = els; },
+    addEventListener(ev, fn) { this.listeners[ev] = fn; },
+  });
+  const nodes = new Map();
+  for (const id of ['statusDot', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'lockNotice', 'exportPolicyBtn', 'importPolicyInput', 'policyIoNotice']) {
+    nodes.set(id, makeNode(id));
+  }
+  for (const prefix of ['ytAllowedChannels', 'ytBlockedChannels', 'ytAllowedKeywords', 'ytBlockedKeywords', 'igAllowedAccounts', 'igBlockedAccounts', 'blockedDomains']) {
+    for (const suffix of ['Form', 'Input', 'Add', 'Error', 'List']) {
+      nodes.set(`${prefix}${suffix}`, makeNode(`${prefix}${suffix}`));
+    }
+  }
+  let stored = {
+    enabled: true, daemonConnected: true, lastSyncedAt: null, commitmentLocked: false,
+    youtube: { blockEntireSite: false, blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true, allowedChannels: ['3Blue1Brown'], blockedChannels: ['Drama'], allowedKeywords: ['tutorial'], blockedKeywords: ['prank'] },
+    instagram: { blockEntireSite: false, blockReels: true, blockExplore: true, hideSuggested: true, hideSuggestedPosts: true, allowedAccounts: ['nasa'], blockedAccounts: ['spam'] },
+    blockedDomains: ['tiktok.com'],
+  };
+  let pushed = null;
+  let exportedText = '';
+  class FakeBlob {
+    constructor(parts) { exportedText = parts.join(''); }
+  }
+  vm.runInNewContext(code, {
+    Date,
+    Blob: FakeBlob,
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+    document: { getElementById: (id) => nodes.get(id) ?? null, createElement: () => makeNode('') },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+        onChanged: { addListener() {} },
+      },
+      runtime: {
+        sendMessage: (msg, cb) => {
+          if (msg?.type === 'APERTO_PUSH_POLICY') {
+            pushed = msg.settings;
+            cb?.({ ok: true, daemonConnected: true });
+          }
+        },
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // 1. Export produces normalized schema with hideSuggestedPosts parity.
+  nodes.get('exportPolicyBtn').listeners.click();
+  const exported = JSON.parse(exportedText);
+  assert.equal(exported.schema, 'aperto-extension-policy/v1');
+  assert.equal(exported.instagram.hideSuggested, true);
+  assert.equal(exported.instagram.hideSuggestedPosts, true);
+  assert.deepEqual([...exported.blockedDomains], ['tiktok.com']);
+  assert.match(nodes.get('policyIoNotice').textContent, /exported/i);
+
+  // 2. Invalid JSON rejected cleanly without mutating state.
+  await nodes.get('importPolicyInput').listeners.change({ target: { value: 'x', files: [{ text: async () => '{bad' }] } });
+  assert.match(nodes.get('policyIoNotice').textContent, /Invalid JSON/i);
+  assert.deepEqual([...stored.blockedDomains], ['tiktok.com']);
+
+  // 3. Valid daemon-format import normalizes domains/handles and pushes to daemon.
+  const importPayload = JSON.stringify({
+    enabled: true,
+    youtube: { blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true, blockedChannels: ['Drama', ' Noise '] },
+    instagram: { blockReels: true, blockExplore: true, hideSuggestedPosts: false, blockedAccounts: ['@Spam', 'BadGuy'] },
+    blockedDomains: ['https://www.tiktok.com/', '*.Reddit.com'],
+  });
+  await nodes.get('importPolicyInput').listeners.change({ target: { value: 'x', files: [{ text: async () => importPayload }] } });
+  assert.deepEqual([...stored.blockedDomains], ['tiktok.com', 'reddit.com']);
+  assert.deepEqual([...stored.instagram.blockedAccounts], ['spam', 'badguy']);
+  assert.equal(stored.instagram.hideSuggested, false);
+  assert.equal(stored.instagram.hideSuggestedPosts, false);
+  assert.ok(pushed);
+
+  // 4. Under Commitment Lock, weakening import is rejected locally.
+  stored = { ...stored, commitmentLocked: true };
+  const lockedNodes = new Map();
+  for (const id of ['statusDot', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'lockNotice', 'exportPolicyBtn', 'importPolicyInput', 'policyIoNotice']) {
+    lockedNodes.set(id, makeNode(id));
+  }
+  for (const prefix of ['ytAllowedChannels', 'ytBlockedChannels', 'ytAllowedKeywords', 'ytBlockedKeywords', 'igAllowedAccounts', 'igBlockedAccounts', 'blockedDomains']) {
+    for (const suffix of ['Form', 'Input', 'Add', 'Error', 'List']) {
+      lockedNodes.set(`${prefix}${suffix}`, makeNode(`${prefix}${suffix}`));
+    }
+  }
+  vm.runInNewContext(code, {
+    Date,
+    Blob: FakeBlob,
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+    document: { getElementById: (id) => lockedNodes.get(id) ?? null, createElement: () => makeNode('') },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+        onChanged: { addListener() {} },
+      },
+      runtime: { sendMessage() {} },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  await lockedNodes.get('importPolicyInput').listeners.change({
+    target: { value: 'x', files: [{ text: async () => JSON.stringify({ enabled: true, blockedDomains: ['tiktok.com'] }) }] },
+  });
+  assert.match(lockedNodes.get('policyIoNotice').textContent, /Commitment Lock/i);
+  assert.deepEqual([...stored.blockedDomains], ['tiktok.com', 'reddit.com']);
 });

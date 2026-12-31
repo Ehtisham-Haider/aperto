@@ -5,6 +5,8 @@ const ids = {
   scheduleRow: document.getElementById('scheduleRow'),
   scheduleMode: document.getElementById('scheduleMode'),
   scheduleAllowance: document.getElementById('scheduleAllowance'),
+  consume5Btn: document.getElementById('consume5Btn'),
+  consume15Btn: document.getElementById('consume15Btn'),
   daemonBadge: document.getElementById('daemonBadge'),
   lockBadge: document.getElementById('lockBadge'),
   syncBtn: document.getElementById('syncBtn'),
@@ -162,7 +164,16 @@ function render(s, { syncFailed = false, onRemoveDomain = null } = {}) {
       ids.scheduleAllowance.textContent = (Number.isFinite(rem) && Number.isFinite(limit))
         ? `${rem}/${limit}m left`
         : (sched.restrictionsActive ? 'Active' : 'Open');
-      ids.scheduleRow.style.display = 'flex';
+      const canConsume = Boolean(s.daemonConnected) && Number.isFinite(rem) && rem > 0;
+      if (ids.consume5Btn) {
+        ids.consume5Btn.disabled = !canConsume;
+        ids.consume5Btn.title = canConsume ? 'Consume 5 minutes of daily allowance' : (s.daemonConnected ? 'No daily allowance remaining' : 'Daemon offline');
+      }
+      if (ids.consume15Btn) {
+        ids.consume15Btn.disabled = !canConsume;
+        ids.consume15Btn.title = canConsume ? 'Consume 15 minutes of daily allowance' : (s.daemonConnected ? 'No daily allowance remaining' : 'Daemon offline');
+      }
+      ids.scheduleRow.style.display = 'grid';
     } else {
       ids.scheduleRow.style.display = 'none';
     }
@@ -355,6 +366,36 @@ async function load() {
       ids.syncBtn.textContent = 'Sync';
     });
   });
+
+  const consume = (minutes) => {
+    if (!chrome.runtime?.sendMessage) return;
+    if (ids.consume5Btn) ids.consume5Btn.disabled = true;
+    if (ids.consume15Btn) ids.consume15Btn.disabled = true;
+    chrome.runtime.sendMessage({ type: 'APERTO_CONSUME_ALLOWANCE', minutes }, async (res) => {
+      const fresh = await chrome.storage.local.get('apertoSettings');
+      if (fresh?.apertoSettings) {
+        s = fresh.apertoSettings;
+      }
+      if (res?.ok) {
+        renderView(false);
+        const rem = res.schedule?.allowanceRemainingMinutes;
+        const limit = res.schedule?.dailyLimitMinutes;
+        if (ids.syncMeta && Number.isFinite(rem) && Number.isFinite(limit)) {
+          ids.syncMeta.textContent = `Logged ${minutes}m — ${rem}/${limit}m left`;
+          ids.syncMeta.className = 'sync-meta';
+        }
+        return;
+      }
+      renderView(true);
+      if (ids.syncMeta && res?.error) {
+        ids.syncMeta.textContent = res.error;
+        ids.syncMeta.className = 'sync-meta error';
+      }
+    });
+  };
+
+  ids.consume5Btn?.addEventListener?.('click', () => consume(5));
+  ids.consume15Btn?.addEventListener?.('click', () => consume(15));
 
   ids.optionsBtn?.addEventListener?.('click', () => {
     chrome.runtime?.openOptionsPage?.();

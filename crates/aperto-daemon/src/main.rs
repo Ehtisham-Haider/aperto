@@ -707,7 +707,17 @@ fn handle_request(
                     return;
                 }
             };
+            if req.minutes == 0 || req.minutes > 1440 {
+                send_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"ok":false,"error":"minutes must be between 1 and 1440"}"#,
+                    origin_ref,
+                );
+                return;
+            }
             let mut cfg = state.lock().unwrap();
+            let _ = evaluate_schedule(&cfg.schedule_windows.clone(), &mut cfg.allowance, Utc::now());
             cfg.allowance.used_minutes = cfg.allowance.used_minutes.saturating_add(req.minutes);
             let _ = save_atomic(&config_path, &cfg);
             let remaining = cfg
@@ -721,6 +731,8 @@ fn handle_request(
                     "ok": true,
                     "usedMinutes": cfg.allowance.used_minutes,
                     "remainingMinutes": remaining,
+                    "allowanceRemainingMinutes": remaining,
+                    "dailyLimitMinutes": cfg.allowance.daily_limit_minutes,
                 })
                 .to_string(),
                 origin_ref,

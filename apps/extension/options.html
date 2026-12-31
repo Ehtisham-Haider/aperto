@@ -145,6 +145,18 @@
       <div id="blockedDomainsError" class="hint-error" style="display:none;"></div>
       <div id="blockedDomainsList" class="items"></div>
     </section>
+
+    <div class="section-title">Policy Backup &amp; Portability</div>
+    <section class="card">
+      <h2>Export / Import Policy JSON</h2>
+      <p>Export your current extension policy or import a JSON policy exported from Aperto Desktop or Daemon. Active Commitment Locks prevent weakening imports.</p>
+      <div class="list-form" style="flex-wrap:wrap;">
+        <button id="exportPolicyBtn" class="btn" type="button">Export Policy JSON</button>
+        <label for="importPolicyInput" class="btn btn-primary" style="display:inline-flex;align-items:center;">Import Policy JSON</label>
+        <input id="importPolicyInput" type="file" accept=".json,application/json" style="display:none;" />
+      </div>
+      <div id="policyIoNotice" class="hint-error" style="display:none;"></div>
+    </section>
   </main>
   <script src="options.js"></script>
 </body>

@@ -127,6 +127,9 @@ const headerIds = {
   syncBtn: document.getElementById('syncBtn'),
   syncMeta: document.getElementById('syncMeta'),
   lockNotice: document.getElementById('lockNotice'),
+  exportPolicyBtn: document.getElementById('exportPolicyBtn'),
+  importPolicyInput: document.getElementById('importPolicyInput'),
+  policyIoNotice: document.getElementById('policyIoNotice'),
 };
 
 function normalizeDomainRule(raw) {
@@ -242,6 +245,165 @@ function withUpdatedList(settings, cfg, nextList) {
 
 function formatChipLabel(type, value) {
   return type === 'handle' ? `@${value}` : value;
+}
+
+function buildExportPolicy(settings) {
+  const yt = settings?.youtube && typeof settings.youtube === 'object' ? settings.youtube : {};
+  const ig = settings?.instagram && typeof settings.instagram === 'object' ? settings.instagram : {};
+  const hideSuggested = Boolean(ig.hideSuggestedPosts ?? ig.hideSuggested);
+  return {
+    schema: 'aperto-extension-policy/v1',
+    exportedAt: new Date().toISOString(),
+    enabled: Boolean(settings?.enabled),
+    youtube: {
+      blockEntireSite: Boolean(yt.blockEntireSite),
+      blockShorts: Boolean(yt.blockShorts),
+      hideHomeFeed: Boolean(yt.hideHomeFeed),
+      hideRecommendations: Boolean(yt.hideRecommendations),
+      disableAutoplay: Boolean(yt.disableAutoplay),
+      allowedChannels: normalizeList('channel', yt.allowedChannels),
+      blockedChannels: normalizeList('channel', yt.blockedChannels),
+      allowedKeywords: normalizeList('keyword', yt.allowedKeywords),
+      blockedKeywords: normalizeList('keyword', yt.blockedKeywords),
+    },
+    instagram: {
+      blockEntireSite: Boolean(ig.blockEntireSite),
+      blockReels: Boolean(ig.blockReels),
+      blockExplore: Boolean(ig.blockExplore),
+      hideSuggested,
+      hideSuggestedPosts: hideSuggested,
+      allowedAccounts: normalizeList('handle', ig.allowedAccounts),
+      blockedAccounts: normalizeList('handle', ig.blockedAccounts),
+    },
+    blockedDomains: normalizeList('domain', settings?.blockedDomains),
+  };
+}
+
+function findLockWeakeningReason(current, candidate) {
+  if (current.enabled && !candidate.enabled) return 'Cannot disable enforcement while Commitment Lock is active.';
+  const boolChecks = [
+    ['youtube', 'blockEntireSite', 'YouTube full-site block'],
+    ['youtube', 'blockShorts', 'YouTube Shorts blocking'],
+    ['youtube', 'hideHomeFeed', 'YouTube Home Feed hiding'],
+    ['youtube', 'hideRecommendations', 'YouTube recommendations hiding'],
+    ['youtube', 'disableAutoplay', 'YouTube autoplay disable'],
+    ['instagram', 'blockEntireSite', 'Instagram full-site block'],
+    ['instagram', 'blockReels', 'Instagram Reels blocking'],
+    ['instagram', 'blockExplore', 'Instagram Explore blocking'],
+    ['instagram', 'hideSuggestedPosts', 'Instagram suggested-posts hiding'],
+  ];
+  for (const [section, field, label] of boolChecks) {
+    if (Boolean(current?.[section]?.[field]) && !Boolean(candidate?.[section]?.[field])) {
+      return `Cannot weaken ${label} while Commitment Lock is active.`;
+    }
+  }
+  for (const cfg of LIST_CONFIGS) {
+    const curKeys = new Set(getList(current, cfg).map((v) => dedupeKey(cfg.type, v)));
+    const nextKeys = new Set(getList(candidate, cfg).map((v) => dedupeKey(cfg.type, v)));
+    if (cfg.kind === 'blocklist') {
+      for (const k of curKeys) {
+        if (!nextKeys.has(k)) {
+          return `Cannot remove blocked items from ${cfg.field} while Commitment Lock is active.`;
+        }
+      }
+    } else if (cfg.kind === 'allowlist') {
+      for (const k of nextKeys) {
+        if (!curKeys.has(k)) {
+          return `Cannot add allowlisted items to ${cfg.field} while Commitment Lock is active.`;
+        }
+      }
+    }
+  }
+  return '';
+}
+
+function parseAndNormalizeImportedPolicy(rawJson, currentSettings) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(rawJson ?? ''));
+  } catch {
+    return { policy: null, error: 'Invalid JSON file.' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { policy: null, error: 'Policy JSON must be an object.' };
+  }
+  const hasAnySection =
+    typeof parsed.enabled === 'boolean' ||
+    (parsed.youtube && typeof parsed.youtube === 'object') ||
+    (parsed.instagram && typeof parsed.instagram === 'object') ||
+    Array.isArray(parsed.blockedDomains);
+  if (!hasAnySection) {
+    return { policy: null, error: 'JSON does not contain recognized Aperto policy fields.' };
+  }
+
+  const curYt = currentSettings?.youtube && typeof currentSettings.youtube === 'object' ? currentSettings.youtube : {};
+  const curIg = currentSettings?.instagram && typeof currentSettings.instagram === 'object' ? currentSettings.instagram : {};
+  const inYt = parsed.youtube && typeof parsed.youtube === 'object' ? parsed.youtube : {};
+  const inIg = parsed.instagram && typeof parsed.instagram === 'object' ? parsed.instagram : {};
+
+  if (Array.isArray(parsed.blockedDomains)) {
+    for (const rawDomain of parsed.blockedDomains) {
+      const check = normalizeEntry('domain', rawDomain);
+      if (check.error) {
+        return { policy: null, error: `Invalid blocked domain "${rawDomain}": ${check.error}` };
+      }
+    }
+  }
+
+  const hideSuggested = typeof inIg.hideSuggestedPosts === 'boolean'
+    ? inIg.hideSuggestedPosts
+    : (typeof inIg.hideSuggested === 'boolean'
+      ? inIg.hideSuggested
+      : Boolean(curIg.hideSuggestedPosts ?? curIg.hideSuggested));
+
+  const candidate = {
+    ...currentSettings,
+    enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : Boolean(currentSettings?.enabled),
+    youtube: {
+      ...curYt,
+      blockEntireSite: typeof inYt.blockEntireSite === 'boolean' ? inYt.blockEntireSite : Boolean(curYt.blockEntireSite),
+      blockShorts: typeof inYt.blockShorts === 'boolean' ? inYt.blockShorts : Boolean(curYt.blockShorts),
+      hideHomeFeed: typeof inYt.hideHomeFeed === 'boolean' ? inYt.hideHomeFeed : Boolean(curYt.hideHomeFeed),
+      hideRecommendations: typeof inYt.hideRecommendations === 'boolean' ? inYt.hideRecommendations : Boolean(curYt.hideRecommendations),
+      disableAutoplay: typeof inYt.disableAutoplay === 'boolean' ? inYt.disableAutoplay : Boolean(curYt.disableAutoplay),
+      allowedChannels: Array.isArray(inYt.allowedChannels) ? normalizeList('channel', inYt.allowedChannels) : normalizeList('channel', curYt.allowedChannels),
+      blockedChannels: Array.isArray(inYt.blockedChannels) ? normalizeList('channel', inYt.blockedChannels) : normalizeList('channel', curYt.blockedChannels),
+      allowedKeywords: Array.isArray(inYt.allowedKeywords) ? normalizeList('keyword', inYt.allowedKeywords) : normalizeList('keyword', curYt.allowedKeywords),
+      blockedKeywords: Array.isArray(inYt.blockedKeywords) ? normalizeList('keyword', inYt.blockedKeywords) : normalizeList('keyword', curYt.blockedKeywords),
+    },
+    instagram: {
+      ...curIg,
+      blockEntireSite: typeof inIg.blockEntireSite === 'boolean' ? inIg.blockEntireSite : Boolean(curIg.blockEntireSite),
+      blockReels: typeof inIg.blockReels === 'boolean' ? inIg.blockReels : Boolean(curIg.blockReels),
+      blockExplore: typeof inIg.blockExplore === 'boolean' ? inIg.blockExplore : Boolean(curIg.blockExplore),
+      hideSuggested,
+      hideSuggestedPosts: hideSuggested,
+      allowedAccounts: Array.isArray(inIg.allowedAccounts) ? normalizeList('handle', inIg.allowedAccounts) : normalizeList('handle', curIg.allowedAccounts),
+      blockedAccounts: Array.isArray(inIg.blockedAccounts) ? normalizeList('handle', inIg.blockedAccounts) : normalizeList('handle', curIg.blockedAccounts),
+    },
+    blockedDomains: Array.isArray(parsed.blockedDomains)
+      ? normalizeList('domain', parsed.blockedDomains)
+      : normalizeList('domain', currentSettings?.blockedDomains),
+  };
+
+  if (Boolean(currentSettings?.commitmentLocked)) {
+    const reason = findLockWeakeningReason(currentSettings, candidate);
+    if (reason) return { policy: null, error: reason };
+  }
+  return { policy: candidate, error: '' };
+}
+
+function setPolicyIoNotice(message = '', isError = true) {
+  const el = headerIds.policyIoNotice;
+  if (!el) return;
+  if (!message) {
+    el.textContent = '';
+    el.style.display = 'none';
+    return;
+  }
+  el.textContent = message;
+  el.style.display = 'block';
+  el.style.color = isError ? '#B91C1C' : '#0F766E';
 }
 
 function setError(cfg, message = '') {
@@ -435,6 +597,37 @@ async function init() {
       headerIds.syncBtn.textContent = 'Sync Daemon';
       headerIds.syncBtn.disabled = false;
     });
+  });
+
+  headerIds.exportPolicyBtn?.addEventListener?.('click', () => {
+    const json = JSON.stringify(buildExportPolicy(settings), null, 2);
+    if (typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function' && document.createElement) {
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'aperto-policy.json';
+      a.click?.();
+      URL.revokeObjectURL?.(url);
+    }
+    setPolicyIoNotice('Policy exported to aperto-policy.json.', false);
+  });
+
+  headerIds.importPolicyInput?.addEventListener?.('change', async (ev) => {
+    const file = ev?.target?.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const { policy, error } = parseAndNormalizeImportedPolicy(text, settings);
+    if (ev?.target) ev.target.value = '';
+    if (error || !policy) {
+      setPolicyIoNotice(error || 'Unable to import policy JSON.', true);
+      return;
+    }
+    settings = policy;
+    await chrome.storage.local.set({ apertoSettings: settings });
+    setPolicyIoNotice('Policy imported and applied.', false);
+    renderView();
+    pushPolicy(settings, null);
   });
 
   chrome.storage?.onChanged?.addListener?.((changes, area) => {

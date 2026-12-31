@@ -37,6 +37,19 @@ function startMockDaemon(handlers) {
         res.end(JSON.stringify(result.body));
         return;
       }
+      if (req.method === 'POST' && req.url === '/api/v1/allowance/consume') {
+        let raw = '';
+        req.on('data', (chunk) => { raw += chunk; });
+        req.on('end', () => {
+          const payload = JSON.parse(raw || '{}');
+          const result = handlers.consumeAllowance
+            ? handlers.consumeAllowance(payload)
+            : { status: 404, body: { error: 'Not implemented' } };
+          res.writeHead(result.status ?? 200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result.body));
+        });
+        return;
+      }
       if (req.method === 'POST' && req.url === '/api/v1/analytics/event') {
         let raw = '';
         req.on('data', (chunk) => { raw += chunk; });
@@ -322,6 +335,78 @@ test('background.js pushes policy updates over loopback HTTP, rolls back on 403 
     assert.equal(offlineRes.daemonConnected, false);
     assert.equal(ext.getStored().daemonConnected, false);
     assert.deepEqual([...ext.getStored().blockedDomains], ['tiktok.com', 'reddit.com', 'x.com']);
+  } finally {
+    try { await daemon.close(); } catch { /* already closed */ }
+  }
+});
+
+test('background.js consumes daily allowance over loopback HTTP, validates bounds, and handles offline mode', async () => {
+  let usedMinutes = 10;
+  const dailyLimitMinutes = 30;
+  let lastPayload = null;
+
+  const daemon = await startMockDaemon({
+    policy: () => ({ status: 200, body: { enabled: true, youtube: {}, instagram: {}, blockedDomains: [] } }),
+    schedule: () => ({
+      status: 200,
+      body: {
+        activeMode: usedMinutes >= dailyLimitMinutes ? 'focus' : 'recreation',
+        restrictionsActive: usedMinutes >= dailyLimitMinutes,
+        allowanceRemainingMinutes: Math.max(0, dailyLimitMinutes - usedMinutes),
+        dailyLimitMinutes,
+        usedMinutes,
+      },
+    }),
+    consumeAllowance: (payload) => {
+      lastPayload = payload;
+      usedMinutes += payload.minutes;
+      const remaining = Math.max(0, dailyLimitMinutes - usedMinutes);
+      return {
+        status: 200,
+        body: { ok: true, usedMinutes, remainingMinutes: remaining, allowanceRemainingMinutes: remaining, dailyLimitMinutes },
+      };
+    },
+  });
+
+  try {
+    const ext = loadBackgroundWithLoopback(daemon.baseUrl, {
+      enabled: true,
+      daemonConnected: true,
+      commitmentLocked: false,
+      blockedDate: '2020-01-01',
+      blockedTodayCount: 0,
+      schedule: { activeMode: 'recreation', restrictionsActive: false, allowanceRemainingMinutes: 20, dailyLimitMinutes: 30, usedMinutes: 10 },
+    });
+
+    // 1. Invalid minutes rejected before network call.
+    const badRes = await ext.sendMessage({ type: 'APERTO_CONSUME_ALLOWANCE', minutes: 0 });
+    assert.equal(badRes.ok, false);
+    assert.match(badRes.error, /1 and 1440/i);
+    assert.equal(lastPayload, null);
+
+    // 2. Valid consume updates daemon and refreshes schedule locally.
+    const okRes = await ext.sendMessage({ type: 'APERTO_CONSUME_ALLOWANCE', minutes: 15 });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.daemonConnected, true);
+    assert.deepEqual(lastPayload, { minutes: 15 });
+    assert.equal(okRes.schedule.usedMinutes, 25);
+    assert.equal(okRes.schedule.allowanceRemainingMinutes, 5);
+    assert.equal(ext.getStored().schedule.allowanceRemainingMinutes, 5);
+
+    // 3. Reaching 0 switches refreshed schedule mode to focus.
+    const depleteRes = await ext.sendMessage({ type: 'APERTO_CONSUME_ALLOWANCE', minutes: 5 });
+    assert.equal(depleteRes.ok, true);
+    assert.equal(depleteRes.schedule.allowanceRemainingMinutes, 0);
+    assert.equal(depleteRes.schedule.activeMode, 'focus');
+    assert.equal(depleteRes.schedule.restrictionsActive, true);
+
+    // 4. Offline consume fails cleanly and marks daemon disconnected.
+    await daemon.close();
+    const offRes = await ext.sendMessage({ type: 'APERTO_CONSUME_ALLOWANCE', minutes: 5 });
+    assert.equal(offRes.ok, false);
+    assert.equal(offRes.offline, true);
+    assert.equal(offRes.daemonConnected, false);
+    assert.equal(ext.getStored().daemonConnected, false);
   } finally {
     try { await daemon.close(); } catch { /* already closed */ }
   }

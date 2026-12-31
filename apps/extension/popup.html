@@ -12,8 +12,13 @@
     .dot.off { background: #64748B; }
     main { padding: 14px 16px 16px; display: grid; gap: 10px; }
     .row { display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 12px; font-size: 13px; }
-    .stat { display: flex; justify-content: space-between; align-items: center; background: #F1F5F9; border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #475569; }
+    .stat { display: flex; justify-content: space-between; align-items: center; background: #F1F5F9; border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #475569; gap: 8px; }
     .stat strong { color: #0D9488; font-size: 14px; }
+    .schedule-card { display: grid; gap: 6px; background: #F1F5F9; border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #475569; }
+    .schedule-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .schedule-top strong { color: #0D9488; font-size: 13px; }
+    .schedule-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: #64748B; }
+    .schedule-btns { display: flex; gap: 4px; }
     .status-bar { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #475569; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 7px 10px; }
     .badge { font-weight: 700; padding: 2px 7px; border-radius: 999px; font-size: 10px; }
     .badge-on { background: #CCFBF1; color: #0F766E; }
@@ -59,9 +64,18 @@
       <span>Distractions filtered today</span>
       <strong id="blockedCount">0</strong>
     </div>
-    <div id="scheduleRow" class="stat" style="display:none;">
-      <span id="scheduleMode">Schedule</span>
-      <strong id="scheduleAllowance"></strong>
+    <div id="scheduleRow" class="schedule-card" style="display:none;">
+      <div class="schedule-top">
+        <span id="scheduleMode">Schedule</span>
+        <strong id="scheduleAllowance"></strong>
+      </div>
+      <div class="schedule-actions">
+        <span>Log recreation time</span>
+        <div class="schedule-btns">
+          <button id="consume5Btn" class="sync-btn" type="button">+5m</button>
+          <button id="consume15Btn" class="sync-btn" type="button">+15m</button>
+        </div>
+      </div>
     </div>
     <div class="section">YouTube</div>
     <label class="row"><span>Block Entire Site</span><input id="ytBlockSite" type="checkbox" /></label>
