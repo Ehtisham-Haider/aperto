@@ -1,8 +1,42 @@
-const DAEMON_POLICY_URL = 'http://127.0.0.1:47321/api/v1/policy';
-const DAEMON_SCHEDULE_URL = 'http://127.0.0.1:47321/api/v1/schedule';
-const DAEMON_ALLOWANCE_CONSUME_URL = 'http://127.0.0.1:47321/api/v1/allowance/consume';
-const DAEMON_ANALYTICS_URL = 'http://127.0.0.1:47321/api/v1/analytics/event';
+const DEFAULT_DAEMON_URL = 'http://127.0.0.1:47321';
 const SYNC_ALARM = 'aperto-daemon-sync';
+
+function normalizeDaemonUrl(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    return { url: DEFAULT_DAEMON_URL, error: '' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { url: '', error: 'Enter a valid loopback URL (e.g. http://127.0.0.1:47321).' };
+  }
+  if (parsed.protocol !== 'http:') {
+    return { url: '', error: 'Only http://127.0.0.1 loopback URLs are allowed.' };
+  }
+  if (parsed.hostname !== '127.0.0.1') {
+    return { url: '', error: 'Daemon endpoint must use 127.0.0.1 (loopback only).' };
+  }
+  const portNum = parsed.port ? Number(parsed.port) : 80;
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return { url: '', error: 'Port must be a number between 1 and 65535.' };
+  }
+  return { url: `http://127.0.0.1:${portNum}`, error: '' };
+}
+
+function getDaemonEndpoints(settings) {
+  const { url } = normalizeDaemonUrl(settings?.daemonUrl);
+  const baseUrl = url || DEFAULT_DAEMON_URL;
+  return {
+    baseUrl,
+    healthUrl: `${baseUrl}/api/v1/health`,
+    policyUrl: `${baseUrl}/api/v1/policy`,
+    scheduleUrl: `${baseUrl}/api/v1/schedule`,
+    allowanceConsumeUrl: `${baseUrl}/api/v1/allowance/consume`,
+    analyticsUrl: `${baseUrl}/api/v1/analytics/event`,
+  };
+}
 
 function todayKey(date = new Date()) {
   const y = date.getFullYear();
@@ -26,6 +60,7 @@ function normalizeDailyCounter(settings, today = todayKey()) {
 
 const DEFAULT_SETTINGS = {
   enabled: true,
+  daemonUrl: DEFAULT_DAEMON_URL,
   daemonConnected: false,
   lastSyncedAt: null,
   commitmentLocked: false,
@@ -79,6 +114,7 @@ function mergeRemotePolicy(existing, remote, schedule) {
   return {
     ...existing,
     ...counter,
+    daemonUrl: normalizeDaemonUrl(existing?.daemonUrl).url || DEFAULT_DAEMON_URL,
     enabled: typeof remote?.enabled === 'boolean' ? remote.enabled : existing.enabled,
     youtube: {
       ...existing.youtube,
@@ -137,14 +173,15 @@ function buildPolicyPayload(settings) {
 }
 
 async function syncFromDaemon() {
+  const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
+  const { policyUrl, scheduleUrl } = getDaemonEndpoints(existing);
   try {
-    const res = await fetchWithTimeout(DAEMON_POLICY_URL, {}, 1500);
+    const res = await fetchWithTimeout(policyUrl, {}, 1500);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const remote = await res.json();
-    const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
     let schedule = existing.schedule ?? null;
     try {
-      const schedRes = await fetchWithTimeout(DAEMON_SCHEDULE_URL, {}, 1000);
+      const schedRes = await fetchWithTimeout(scheduleUrl, {}, 1000);
       if (schedRes.ok) schedule = await schedRes.json();
     } catch { /* keep prior schedule state */ }
     const merged = mergeRemotePolicy(existing, remote, schedule);
@@ -152,20 +189,67 @@ async function syncFromDaemon() {
     return { ok: true, daemonConnected: true };
   } catch {
     // Offline-first: keep existing local enforcement settings uninterrupted.
-    const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
     const counter = normalizeDailyCounter(existing);
     await chrome.storage.local.set({ apertoSettings: { ...existing, ...counter, daemonConnected: false } });
     return { ok: false, daemonConnected: false };
   }
 }
 
+async function checkDaemonHealth(candidateUrl) {
+  const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
+  const { url, error } = normalizeDaemonUrl(candidateUrl !== undefined ? candidateUrl : existing.daemonUrl);
+  if (error || !url) {
+    return { ok: false, invalidUrl: true, daemonUrl: '', error: error || 'Invalid daemon URL.' };
+  }
+  const healthUrl = `${url}/api/v1/health`;
+  const startedAt = Date.now();
+  try {
+    const res = await fetchWithTimeout(healthUrl, {}, 1500);
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    let body = {};
+    try { body = await res.json(); } catch { body = {}; }
+    if (!res.ok) {
+      return {
+        ok: false,
+        daemonUrl: url,
+        status: res.status,
+        latencyMs,
+        error: body?.error || `Daemon responded with HTTP ${res.status}.`,
+      };
+    }
+    return {
+      ok: true,
+      daemonUrl: url,
+      status: res.status,
+      latencyMs,
+      health: {
+        service: String(body?.service ?? 'aperto-daemon'),
+        version: String(body?.version ?? 'unknown'),
+        os: String(body?.os ?? ''),
+        arch: String(body?.arch ?? ''),
+        enforcementEnabled: Boolean(body?.enforcementEnabled),
+        commitmentLocked: Boolean(body?.commitmentLocked),
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      offline: true,
+      daemonUrl: url,
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      error: `Cannot reach daemon at ${url}.`,
+    };
+  }
+}
+
 async function pushPolicyToDaemon(candidateSettings) {
   const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
   const source = candidateSettings && typeof candidateSettings === 'object' ? candidateSettings : existing;
+  const { policyUrl } = getDaemonEndpoints({ ...existing, ...source });
   const payload = buildPolicyPayload(source);
   try {
     const res = await fetchWithTimeout(
-      DAEMON_POLICY_URL,
+      policyUrl,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -217,9 +301,10 @@ async function consumeAllowance(rawMinutes) {
     return { ok: false, daemonConnected: false, error: 'Minutes must be a whole number between 1 and 1440.' };
   }
   const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
+  const { allowanceConsumeUrl, scheduleUrl } = getDaemonEndpoints(existing);
   try {
     const res = await fetchWithTimeout(
-      DAEMON_ALLOWANCE_CONSUME_URL,
+      allowanceConsumeUrl,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -250,7 +335,7 @@ async function consumeAllowance(rawMinutes) {
       dailyLimitMinutes: limit,
     };
     try {
-      const schedRes = await fetchWithTimeout(DAEMON_SCHEDULE_URL, {}, 1000);
+      const schedRes = await fetchWithTimeout(scheduleUrl, {}, 1000);
       if (schedRes.ok) {
         const freshSched = await schedRes.json();
         if (freshSched && typeof freshSched === 'object') {
@@ -293,8 +378,10 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 
 async function reportBlockedEvent(platform, domain) {
   try {
+    const existing = (await chrome.storage.local.get('apertoSettings')).apertoSettings ?? DEFAULT_SETTINGS;
+    const { analyticsUrl } = getDaemonEndpoints(existing);
     await fetchWithTimeout(
-      DAEMON_ANALYTICS_URL,
+      analyticsUrl,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -326,6 +413,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       reportBlockedEvent(message?.platform ?? 'browser', domain);
       sendResponse({ ok: true, count: updated.blockedTodayCount });
     });
+    return true;
+  }
+  if (message?.type === 'APERTO_CHECK_DAEMON_HEALTH') {
+    checkDaemonHealth(message?.daemonUrl).then(sendResponse);
     return true;
   }
   if (message?.type === 'APERTO_SYNC_DAEMON') {

@@ -113,8 +113,10 @@ test('content scripts avoid unsafe innerHTML assignment', () => {
 
 test('background worker syncs from local daemon with offline-first fallback', () => {
   const src = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
-  assert.ok(src.includes('127.0.0.1:47321/api/v1/policy'));
-  assert.ok(src.includes('127.0.0.1:47321/api/v1/analytics/event'));
+  assert.ok(src.includes("DEFAULT_DAEMON_URL = 'http://127.0.0.1:47321'"));
+  assert.ok(src.includes('/api/v1/policy'));
+  assert.ok(src.includes('/api/v1/health'));
+  assert.ok(src.includes('/api/v1/analytics/event'));
   assert.ok(src.includes('daemonConnected: false'));
   assert.ok(src.includes('reportBlockedEvent'));
 });
@@ -1200,4 +1202,119 @@ test('options.js exports policy JSON, normalizes daemon-format imports, and bloc
   });
   assert.match(lockedNodes.get('policyIoNotice').textContent, /Commitment Lock/i);
   assert.deepEqual([...stored.blockedDomains], ['tiktok.com', 'reddit.com']);
+});
+
+test('manifest.json injects content-sites.js across all declared distracting host_permissions', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  const siteScript = manifest.content_scripts.find((cs) => cs.js?.includes('content-sites.js'));
+  assert.ok(siteScript, 'content-sites.js content_scripts entry must exist');
+  for (const domain of ['tiktok.com', 'twitch.tv', 'netflix.com', 'facebook.com', 'reddit.com', 'x.com', 'twitter.com']) {
+    const pattern = `*://*.${domain}/*`;
+    assert.ok(manifest.host_permissions.includes(pattern), `host_permissions missing ${pattern}`);
+    assert.ok(siteScript.matches.includes(pattern), `content-sites.js matches missing ${pattern}`);
+  }
+});
+
+test('options.js validates loopback daemon URL, saves/resets endpoint, and renders health diagnostics', async () => {
+  const code = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
+  const makeNode = (id = '') => ({
+    id, disabled: false, value: '', title: '', textContent: '', className: '',
+    style: { display: '', color: '' }, children: [], listeners: {},
+    classList: { toggle() {} }, setAttribute() {},
+    append(...els) { this.children.push(...els); },
+    replaceChildren(...els) { this.children = els; },
+    addEventListener(ev, fn) { this.listeners[ev] = fn; },
+  });
+  const nodes = new Map();
+  for (const id of [
+    'statusDot', 'daemonBadge', 'lockBadge', 'syncBtn', 'syncMeta', 'lockNotice',
+    'exportPolicyBtn', 'importPolicyInput', 'policyIoNotice',
+    'daemonUrlForm', 'daemonUrlInput', 'saveDaemonUrlBtn', 'checkDaemonHealthBtn',
+    'resetDaemonUrlBtn', 'daemonHealthNotice',
+  ]) {
+    nodes.set(id, makeNode(id));
+  }
+  for (const prefix of ['ytAllowedChannels', 'ytBlockedChannels', 'ytAllowedKeywords', 'ytBlockedKeywords', 'igAllowedAccounts', 'igBlockedAccounts', 'blockedDomains']) {
+    for (const suffix of ['Form', 'Input', 'Add', 'Error', 'List']) {
+      nodes.set(`${prefix}${suffix}`, makeNode(`${prefix}${suffix}`));
+    }
+  }
+  let stored = {
+    enabled: true,
+    daemonUrl: 'http://127.0.0.1:47321',
+    daemonConnected: false,
+    commitmentLocked: false,
+    youtube: { allowedChannels: [], blockedChannels: [], allowedKeywords: [], blockedKeywords: [] },
+    instagram: { allowedAccounts: [], blockedAccounts: [] },
+    blockedDomains: [],
+  };
+  const sent = [];
+  vm.runInNewContext(code, {
+    Date,
+    URL,
+    document: { getElementById: (id) => nodes.get(id) ?? null, createElement: () => makeNode('') },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ apertoSettings: stored }),
+          set: async (obj) => { stored = obj.apertoSettings; },
+        },
+        onChanged: { addListener() {} },
+      },
+      runtime: {
+        sendMessage: (msg, cb) => {
+          sent.push(msg);
+          if (msg?.type === 'APERTO_SYNC_DAEMON') {
+            stored = { ...stored, daemonConnected: true, lastSyncedAt: '2027-01-01T00:00:00.000Z' };
+            cb?.({ ok: true, daemonConnected: true });
+          } else if (msg?.type === 'APERTO_CHECK_DAEMON_HEALTH') {
+            cb?.({
+              ok: true,
+              daemonUrl: msg.daemonUrl,
+              latencyMs: 4,
+              health: {
+                service: 'aperto-daemon',
+                version: '0.9.0',
+                os: 'windows',
+                arch: 'aarch64',
+                enforcementEnabled: true,
+                commitmentLocked: false,
+              },
+            });
+          }
+        },
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(nodes.get('daemonUrlInput').value, 'http://127.0.0.1:47321');
+
+  // 1. Reject non-loopback URL.
+  nodes.get('daemonUrlInput').value = 'https://evil.example.com:47321';
+  await nodes.get('daemonUrlForm').listeners.submit({ preventDefault() {} });
+  assert.match(nodes.get('daemonHealthNotice').textContent, /127\.0\.0\.1|http:/i);
+  assert.equal(stored.daemonUrl, 'http://127.0.0.1:47321');
+
+  // 2. Accept custom loopback port, normalize trailing slash, persist, and trigger sync.
+  nodes.get('daemonUrlInput').value = 'http://127.0.0.1:47999/ignored';
+  await nodes.get('daemonUrlForm').listeners.submit({ preventDefault() {} });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(stored.daemonUrl, 'http://127.0.0.1:47999');
+  assert.equal(nodes.get('daemonUrlInput').value, 'http://127.0.0.1:47999');
+  assert.ok(sent.some((m) => m.type === 'APERTO_SYNC_DAEMON'));
+  assert.equal(nodes.get('daemonBadge').textContent, 'Daemon Connected');
+
+  // 3. Test Health button renders daemon metadata safely.
+  nodes.get('checkDaemonHealthBtn').listeners.click();
+  await new Promise((r) => setImmediate(r));
+  const notice = nodes.get('daemonHealthNotice').textContent;
+  assert.match(notice, /Healthy \(http:\/\/127\.0\.0\.1:47999\)/);
+  assert.match(notice, /v0\.9\.0/);
+  assert.match(notice, /windows\/aarch64/);
+  assert.match(notice, /4ms/);
+
+  // 4. Reset Default restores port 47321.
+  await nodes.get('resetDaemonUrlBtn').listeners.click();
+  assert.equal(stored.daemonUrl, 'http://127.0.0.1:47321');
+  assert.equal(nodes.get('daemonUrlInput').value, 'http://127.0.0.1:47321');
 });

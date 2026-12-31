@@ -146,6 +146,19 @@
       <div id="blockedDomainsList" class="items"></div>
     </section>
 
+    <div class="section-title">Daemon Connection &amp; Diagnostics</div>
+    <section class="card">
+      <h2>Local Daemon Endpoint</h2>
+      <p>Loopback-only address for <code>aperto-daemon</code> (defaults to <code>http://127.0.0.1:47321</code>). Non-loopback URLs are rejected.</p>
+      <form id="daemonUrlForm" class="list-form" style="flex-wrap:wrap;">
+        <input id="daemonUrlInput" class="list-input" type="url" placeholder="http://127.0.0.1:47321" autocomplete="off" />
+        <button id="saveDaemonUrlBtn" class="btn btn-primary" type="submit">Save Endpoint</button>
+        <button id="checkDaemonHealthBtn" class="btn" type="button">Test Health</button>
+        <button id="resetDaemonUrlBtn" class="btn" type="button">Reset Default</button>
+      </form>
+      <div id="daemonHealthNotice" class="hint-error" style="display:none;"></div>
+    </section>
+
     <div class="section-title">Policy Backup &amp; Portability</div>
     <section class="card">
       <h2>Export / Import Policy JSON</h2>

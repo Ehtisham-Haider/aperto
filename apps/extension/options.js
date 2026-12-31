@@ -92,8 +92,11 @@ const LIST_CONFIGS = [
   },
 ];
 
+const DEFAULT_DAEMON_URL = 'http://127.0.0.1:47321';
+
 const DEFAULT_SETTINGS = {
   enabled: true,
+  daemonUrl: DEFAULT_DAEMON_URL,
   daemonConnected: false,
   lastSyncedAt: null,
   commitmentLocked: false,
@@ -130,7 +133,60 @@ const headerIds = {
   exportPolicyBtn: document.getElementById('exportPolicyBtn'),
   importPolicyInput: document.getElementById('importPolicyInput'),
   policyIoNotice: document.getElementById('policyIoNotice'),
+  daemonUrlForm: document.getElementById('daemonUrlForm'),
+  daemonUrlInput: document.getElementById('daemonUrlInput'),
+  saveDaemonUrlBtn: document.getElementById('saveDaemonUrlBtn'),
+  checkDaemonHealthBtn: document.getElementById('checkDaemonHealthBtn'),
+  resetDaemonUrlBtn: document.getElementById('resetDaemonUrlBtn'),
+  daemonHealthNotice: document.getElementById('daemonHealthNotice'),
 };
+
+function normalizeDaemonUrl(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    return { url: DEFAULT_DAEMON_URL, error: '' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { url: '', error: 'Enter a valid loopback URL (e.g. http://127.0.0.1:47321).' };
+  }
+  if (parsed.protocol !== 'http:') {
+    return { url: '', error: 'Only http://127.0.0.1 loopback URLs are allowed.' };
+  }
+  if (parsed.hostname !== '127.0.0.1') {
+    return { url: '', error: 'Daemon endpoint must use 127.0.0.1 (loopback only).' };
+  }
+  const portNum = parsed.port ? Number(parsed.port) : 80;
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return { url: '', error: 'Port must be a number between 1 and 65535.' };
+  }
+  return { url: `http://127.0.0.1:${portNum}`, error: '' };
+}
+
+function setDaemonHealthNotice(message, isError = false) {
+  if (!headerIds.daemonHealthNotice) return;
+  headerIds.daemonHealthNotice.textContent = message;
+  headerIds.daemonHealthNotice.style.display = message ? 'block' : 'none';
+  headerIds.daemonHealthNotice.style.color = isError ? '#B91C1C' : '#0F766E';
+}
+
+function formatHealthSummary(res) {
+  if (!res?.ok) {
+    return res?.error || 'Daemon health check failed.';
+  }
+  const h = res.health || {};
+  const target = [h.os, h.arch].filter(Boolean).join('/');
+  const parts = [
+    `${h.service || 'aperto-daemon'} v${h.version || 'unknown'}`,
+    target || null,
+    h.enforcementEnabled ? 'enforcement ON' : 'enforcement OFF',
+    h.commitmentLocked ? 'LOCKED' : 'unlocked',
+    Number.isFinite(res.latencyMs) ? `${res.latencyMs}ms` : null,
+  ].filter(Boolean);
+  return `Healthy (${res.daemonUrl}): ${parts.join(' · ')}`;
+}
 
 function normalizeDomainRule(raw) {
   let rule = String(raw ?? '').trim().toLowerCase();
@@ -492,6 +548,9 @@ function renderAll(settings, { syncFailed = false, onRemove = null } = {}) {
     headerIds.syncMeta.textContent = formatSyncMeta(settings, syncFailed);
     headerIds.syncMeta.className = `banner${syncFailed ? ' error' : ''}`;
   }
+  if (headerIds.daemonUrlInput && !headerIds.daemonUrlInput.value) {
+    headerIds.daemonUrlInput.value = normalizeDaemonUrl(settings?.daemonUrl).url || DEFAULT_DAEMON_URL;
+  }
 
   for (const cfg of LIST_CONFIGS) {
     renderListCard(settings, cfg, onRemove);
@@ -584,6 +643,53 @@ async function init() {
       await addItem(cfg, inputEl?.value ?? '');
     });
   }
+
+  headerIds.daemonUrlForm?.addEventListener?.('submit', async (ev) => {
+    ev?.preventDefault?.();
+    const { url, error } = normalizeDaemonUrl(headerIds.daemonUrlInput?.value ?? '');
+    if (error || !url) {
+      setDaemonHealthNotice(error || 'Invalid daemon endpoint URL.', true);
+      return;
+    }
+    settings = { ...settings, daemonUrl: url };
+    if (headerIds.daemonUrlInput) headerIds.daemonUrlInput.value = url;
+    await chrome.storage.local.set({ apertoSettings: settings });
+    setDaemonHealthNotice(`Saved daemon endpoint: ${url}`, false);
+    if (chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage({ type: 'APERTO_SYNC_DAEMON' }, async (res) => {
+        const fresh = await chrome.storage.local.get('apertoSettings');
+        if (fresh?.apertoSettings) settings = fresh.apertoSettings;
+        renderView(res?.ok === false);
+      });
+    }
+  });
+
+  headerIds.resetDaemonUrlBtn?.addEventListener?.('click', async () => {
+    settings = { ...settings, daemonUrl: DEFAULT_DAEMON_URL };
+    if (headerIds.daemonUrlInput) headerIds.daemonUrlInput.value = DEFAULT_DAEMON_URL;
+    await chrome.storage.local.set({ apertoSettings: settings });
+    setDaemonHealthNotice(`Reset daemon endpoint to ${DEFAULT_DAEMON_URL}.`, false);
+  });
+
+  headerIds.checkDaemonHealthBtn?.addEventListener?.('click', () => {
+    const candidate = headerIds.daemonUrlInput?.value ?? settings.daemonUrl ?? DEFAULT_DAEMON_URL;
+    const { url, error } = normalizeDaemonUrl(candidate);
+    if (error || !url) {
+      setDaemonHealthNotice(error || 'Invalid daemon endpoint URL.', true);
+      return;
+    }
+    if (headerIds.checkDaemonHealthBtn) {
+      headerIds.checkDaemonHealthBtn.textContent = 'Checking…';
+      headerIds.checkDaemonHealthBtn.disabled = true;
+    }
+    chrome.runtime.sendMessage({ type: 'APERTO_CHECK_DAEMON_HEALTH', daemonUrl: url }, (res) => {
+      setDaemonHealthNotice(formatHealthSummary(res), res?.ok !== true);
+      if (headerIds.checkDaemonHealthBtn) {
+        headerIds.checkDaemonHealthBtn.textContent = 'Test Health';
+        headerIds.checkDaemonHealthBtn.disabled = false;
+      }
+    });
+  });
 
   headerIds.syncBtn?.addEventListener?.('click', () => {
     headerIds.syncBtn.textContent = 'Syncing…';
