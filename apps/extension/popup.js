@@ -8,10 +8,12 @@ const ids = {
   daemonBadge: document.getElementById('daemonBadge'),
   lockBadge: document.getElementById('lockBadge'),
   syncBtn: document.getElementById('syncBtn'),
+  ytBlockSite: document.getElementById('ytBlockSite'),
   ytShorts: document.getElementById('ytShorts'),
   ytHome: document.getElementById('ytHome'),
   ytRecs: document.getElementById('ytRecs'),
   ytAuto: document.getElementById('ytAuto'),
+  igBlockSite: document.getElementById('igBlockSite'),
   igReels: document.getElementById('igReels'),
   igExplore: document.getElementById('igExplore'),
   igSuggested: document.getElementById('igSuggested'),
@@ -67,6 +69,11 @@ function render(s) {
 
   const yt = s.youtube ?? {};
   const ig = s.instagram ?? {};
+  const igSuggestedVal = Boolean(ig.hideSuggested ?? ig.hideSuggestedPosts);
+  if (ids.ytBlockSite) {
+    ids.ytBlockSite.checked = Boolean(yt.blockEntireSite);
+    ids.ytBlockSite.disabled = locked && Boolean(yt.blockEntireSite);
+  }
   ids.ytShorts.checked = Boolean(yt.blockShorts);
   ids.ytShorts.disabled = locked && Boolean(yt.blockShorts);
   ids.ytHome.checked = Boolean(yt.hideHomeFeed);
@@ -76,13 +83,17 @@ function render(s) {
   ids.ytAuto.checked = Boolean(yt.disableAutoplay);
   ids.ytAuto.disabled = locked && Boolean(yt.disableAutoplay);
 
+  if (ids.igBlockSite) {
+    ids.igBlockSite.checked = Boolean(ig.blockEntireSite);
+    ids.igBlockSite.disabled = locked && Boolean(ig.blockEntireSite);
+  }
   ids.igReels.checked = Boolean(ig.blockReels);
   ids.igReels.disabled = locked && Boolean(ig.blockReels);
   ids.igExplore.checked = Boolean(ig.blockExplore);
   ids.igExplore.disabled = locked && Boolean(ig.blockExplore);
   if (ids.igSuggested) {
-    ids.igSuggested.checked = Boolean(ig.hideSuggested);
-    ids.igSuggested.disabled = locked && Boolean(ig.hideSuggested);
+    ids.igSuggested.checked = igSuggestedVal;
+    ids.igSuggested.disabled = locked && igSuggestedVal;
   }
 }
 
@@ -92,8 +103,8 @@ async function load() {
     enabled: true,
     daemonConnected: false,
     commitmentLocked: false,
-    youtube: { blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true },
-    instagram: { blockReels: true, blockExplore: true, hideSuggested: true, allowedAccounts: [], blockedAccounts: [] },
+    youtube: { blockEntireSite: false, blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true },
+    instagram: { blockEntireSite: false, blockReels: true, blockExplore: true, hideSuggested: true, hideSuggestedPosts: true, allowedAccounts: [], blockedAccounts: [] },
     blockedDomains: ['tiktok.com', 'twitch.tv', 'netflix.com', 'facebook.com'],
     blockedDate: todayKey(),
     blockedTodayCount: 0,
@@ -104,11 +115,18 @@ async function load() {
     const locked = Boolean(s.commitmentLocked);
     const yt = s.youtube ?? {};
     const ig = s.instagram ?? {};
+    const igSuggestedCurrent = Boolean(ig.hideSuggested ?? ig.hideSuggestedPosts);
+    const igSuggestedNext = ids.igSuggested
+      ? lockedFlag(locked, igSuggestedCurrent, ids.igSuggested.checked)
+      : igSuggestedCurrent;
     const updated = {
       ...s,
       enabled: lockedFlag(locked, s.enabled, ids.enabled.checked),
       youtube: {
         ...yt,
+        blockEntireSite: ids.ytBlockSite
+          ? lockedFlag(locked, yt.blockEntireSite, ids.ytBlockSite.checked)
+          : Boolean(yt.blockEntireSite),
         blockShorts: lockedFlag(locked, yt.blockShorts, ids.ytShorts.checked),
         hideHomeFeed: lockedFlag(locked, yt.hideHomeFeed, ids.ytHome.checked),
         hideRecommendations: lockedFlag(locked, yt.hideRecommendations, ids.ytRecs.checked),
@@ -116,11 +134,13 @@ async function load() {
       },
       instagram: {
         ...ig,
+        blockEntireSite: ids.igBlockSite
+          ? lockedFlag(locked, ig.blockEntireSite, ids.igBlockSite.checked)
+          : Boolean(ig.blockEntireSite),
         blockReels: lockedFlag(locked, ig.blockReels, ids.igReels.checked),
         blockExplore: lockedFlag(locked, ig.blockExplore, ids.igExplore.checked),
-        hideSuggested: ids.igSuggested
-          ? lockedFlag(locked, ig.hideSuggested, ids.igSuggested.checked)
-          : Boolean(ig.hideSuggested),
+        hideSuggested: igSuggestedNext,
+        hideSuggestedPosts: igSuggestedNext,
       },
     };
     s = updated;
