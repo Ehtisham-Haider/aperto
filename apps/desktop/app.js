@@ -22,6 +22,7 @@ let backupNotice = null;
 let analyticsRangeDays = 7;
 let analyticsNotice = null;
 let goalsNotice = null;
+let allowanceNotice = null;
 let mediaScanHistory = [];
 let mediaFilterExt = 'all';
 let mediaFilterQuery = '';
@@ -809,6 +810,67 @@ function saveLocalOnly() {
 function save() {
   saveLocalOnly();
   syncConfigToDaemon();
+}
+
+async function consumeAllowance(minutes) {
+  const safeMinutes = Math.round(Number(minutes));
+  if (!Number.isFinite(safeMinutes) || safeMinutes < 1 || safeMinutes > 1440) {
+    allowanceNotice = { isError: true, text: 'Minutes must be between 1 and 1440.' };
+    render();
+    return;
+  }
+
+  if (daemonStatus.connected) {
+    const res = await daemonFetch('/allowance/consume', {
+      method: 'POST',
+      body: JSON.stringify({ minutes: safeMinutes }),
+    });
+    if (!res.ok) {
+      allowanceNotice = {
+        isError: true,
+        text: res.data?.error || 'Unable to log recreation usage with local daemon.',
+      };
+      render();
+      return;
+    }
+    const nextUsed = Number.isFinite(Number(res.data?.usedMinutes))
+      ? Math.max(0, Number(res.data.usedMinutes))
+      : Math.max(0, (Number(state.allowance.usedMinutes) || 0) + safeMinutes);
+    const nextLimit = Number.isFinite(Number(res.data?.dailyLimitMinutes))
+      ? Math.max(0, Number(res.data.dailyLimitMinutes))
+      : Math.max(0, Number(state.allowance.limitMinutes) || 0);
+    const remaining = Number.isFinite(Number(res.data?.allowanceRemainingMinutes))
+      ? Math.max(0, Number(res.data.allowanceRemainingMinutes))
+      : Math.max(0, nextLimit - nextUsed);
+
+    state.allowance.usedMinutes = nextUsed;
+    state.allowance.limitMinutes = nextLimit;
+    if (daemonConfigCache && typeof daemonConfigCache === 'object') {
+      daemonConfigCache.allowance = {
+        ...(daemonConfigCache.allowance && typeof daemonConfigCache.allowance === 'object' ? daemonConfigCache.allowance : {}),
+        usedMinutes: nextUsed,
+        dailyLimitMinutes: nextLimit,
+      };
+    }
+    saveLocalOnly();
+    allowanceNotice = {
+      isError: false,
+      text: `Logged +${safeMinutes}m via local daemon (${nextUsed}m / ${nextLimit}m used, ${remaining}m remaining).`,
+    };
+    render();
+    return;
+  }
+
+  const limit = Math.max(0, Number(state.allowance.limitMinutes) || 0);
+  const currentUsed = Math.max(0, Number(state.allowance.usedMinutes) || 0);
+  state.allowance.usedMinutes = limit > 0 ? Math.min(limit, currentUsed + safeMinutes) : currentUsed + safeMinutes;
+  const remaining = Math.max(0, limit - state.allowance.usedMinutes);
+  saveLocalOnly();
+  allowanceNotice = {
+    isError: false,
+    text: `Logged +${safeMinutes}m locally while offline (${state.allowance.usedMinutes}m / ${limit}m used, ${remaining}m remaining).`,
+  };
+  render();
 }
 
 function renderSyncBanner() {
@@ -1616,6 +1678,9 @@ function renderMediaScanCard() {
 
 function renderSchedule() {
   const windows = Array.isArray(state.scheduleWindows) ? state.scheduleWindows : [];
+  const usedMinutes = Math.max(0, Number(state.allowance.usedMinutes) || 0);
+  const limitMinutes = Math.max(0, Number(state.allowance.limitMinutes) || 0);
+  const remainingMinutes = Math.max(0, limitMinutes - usedMinutes);
   return `
     <div class="topbar"><div><h1>Schedule &amp; Daily Budget</h1><p>Offline-first scheduling with configurable daily recreation allowance.</p></div></div>
     <div class="card">
@@ -1627,15 +1692,21 @@ function renderSchedule() {
       </div>
       <div class="row">
         <div><strong>Daily Recreation Allowance (minutes)</strong><small>Once exhausted, configured restrictions activate automatically offline</small></div>
-        <input id="limitInput" type="number" min="0" max="720" value="${Number(state.allowance.limitMinutes) || 0}" style="width:100px;" />
+        <input id="limitInput" type="number" min="0" max="720" value="${limitMinutes}" style="width:100px;" />
       </div>
       <div class="row">
         <div><strong>Daily Reset Time</strong><small>Local system time</small></div>
         <input id="resetTimeInput" type="time" value="${escapeHtml(state.allowance.resetTime || '04:00')}" />
       </div>
-      <div style="margin-top:12px;">
-        <button class="btn btn-teal" id="addUsageBtn">Log +15m Recreation Used</button>
+      <div class="row">
+        <div><strong>Today's Usage</strong><small>${usedMinutes}m used of ${limitMinutes}m daily budget</small></div>
+        <span class="pill ${remainingMinutes > 0 ? 'pill-teal' : 'pill-danger'}">${remainingMinutes > 0 ? `${remainingMinutes}m left` : 'Exhausted'}</span>
       </div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn" type="button" id="addUsage5Btn">Log +5m Recreation Used</button>
+        <button class="btn btn-teal" type="button" id="addUsageBtn">Log +15m Recreation Used</button>
+      </div>
+      ${allowanceNotice ? `<div style="margin-top:10px;font-size:12px;color:${allowanceNotice.isError ? '#991B1B' : '#0F766E'};">${escapeHtml(allowanceNotice.text)}</div>` : ''}
     </div>
     <div class="card" style="margin-top:16px;">
       <h2>Schedule Windows</h2>
@@ -2120,9 +2191,11 @@ function bindEvents() {
       save(); render();
     }
   });
+  document.getElementById('addUsage5Btn')?.addEventListener('click', () => {
+    void consumeAllowance(5);
+  });
   document.getElementById('addUsageBtn')?.addEventListener('click', () => {
-    state.allowance.usedMinutes = Math.min(state.allowance.limitMinutes, state.allowance.usedMinutes + 15);
-    save(); render();
+    void consumeAllowance(15);
   });
   document.getElementById('scanAppsBtn')?.addEventListener('click', async () => {
     const res = await daemonFetch('/apps/scan');

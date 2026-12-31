@@ -51,11 +51,17 @@ async function waitForDaemon() {
 const child = spawn(daemonBin, ['serve', '--port', String(port)], { env, stdio: 'pipe' });
 
 try {
-  // 1. Health check
+  // 1. Health check (including diagnostic metadata used by extension/desktop)
   const health = await waitForDaemon();
   assert.equal(health.service, 'aperto-daemon');
   assert.equal(health.commitmentLocked, false);
-  console.log('PASS 1/9: daemon healthy & unlocked');
+  assert.equal(typeof health.version, 'string');
+  assert.ok(health.version.length > 0);
+  assert.equal(typeof health.os, 'string');
+  assert.ok(health.os.length > 0);
+  assert.equal(typeof health.arch, 'string');
+  assert.ok(health.arch.length > 0);
+  console.log('PASS 1/11: daemon healthy, unlocked & exposes diagnostic metadata');
 
   // 2. Load config & create goal + restriction profile
   const cfgRes = await api('GET', '/config');
@@ -71,7 +77,26 @@ try {
   cfg.blockedDomains.push('reddit.com');
   const putRes = await api('PUT', '/config', cfg);
   assert.equal(putRes.status, 200);
-  console.log('PASS 2/9: goal & restriction profile persisted');
+  console.log('PASS 2/11: goal & restriction profile persisted');
+
+  // 2b. Verify partial PUT /api/v1/policy preserves unrelated config and validates domains
+  const badPolicyRes = await api('PUT', '/policy', {
+    blockedDomains: ['not a domain!'],
+  });
+  assert.equal(badPolicyRes.status, 400);
+
+  const policyPushRes = await api('PUT', '/policy', {
+    instagram: { hideSuggested: true },
+    blockedDomains: [...cfg.blockedDomains, 'x.com'],
+  });
+  assert.equal(policyPushRes.status, 200);
+  assert.equal(policyPushRes.data.ok, true);
+  assert.equal(policyPushRes.data.instagram.hideSuggestedPosts, true);
+  assert.ok(policyPushRes.data.blockedDomains.includes('x.com'));
+  const afterPolicyCfg = (await api('GET', '/config')).data;
+  assert.ok(afterPolicyCfg.goals.some((g) => g.id === 'e2e-goal'));
+  assert.equal(afterPolicyCfg.allowance.dailyLimitMinutes, cfg.allowance.dailyLimitMinutes);
+  console.log('PASS 3/11: partial PUT /api/v1/policy validates domains and preserves unrelated config');
 
   // 3. Generate off-device Ed25519 keypair & activate Commitment Lock
   const kp = JSON.parse(runCli(['keygen']));
@@ -85,7 +110,7 @@ try {
   assert.equal(actRes.status, 200);
   assert.equal(actRes.data.ok, true);
   const commitmentId = actRes.data.commitment.id;
-  console.log('PASS 3/9: Commitment Lock activated with Ed25519 public key');
+  console.log('PASS 4/11: Commitment Lock activated with Ed25519 public key');
 
   // 4. Verify locked config rejects weakening (disabling, dropping domain, disabling Shorts, raising allowance)
   const disableTry = structuredClone(cfg);
@@ -119,7 +144,14 @@ try {
   const downgradeWindow = structuredClone(cfg);
   downgradeWindow.scheduleWindows[0].mode = 'recreation';
   assert.equal((await api('PUT', '/config', downgradeWindow)).status, 403);
-  console.log('PASS 4/9: locked Commitment rejects weakening (enabled, Shorts, allowance, social lists, schedule windows)');
+  console.log('PASS 5/11: locked Commitment rejects weakening (enabled, Shorts, allowance, social lists, schedule windows)');
+
+  // 5b. Verify PUT /api/v1/policy also enforces Commitment Lock (403 on weakening)
+  assert.equal((await api('PUT', '/policy', { youtube: { blockShorts: false } })).status, 403);
+  assert.equal((await api('PUT', '/policy', { instagram: { hideSuggested: false } })).status, 403);
+  assert.equal((await api('PUT', '/policy', { blockedDomains: ['example.com'] })).status, 403);
+  assert.equal((await api('PUT', '/policy', { youtube: { allowedChannels: [...afterPolicyCfg.youtube.allowedChannels, 'GamingHighlights'] } })).status, 403);
+  console.log('PASS 6/11: locked Commitment rejects weakening via PUT /api/v1/policy');
 
   // 5. Verify classification of allowed & blocked content
   const blockedUrl = await api('POST', '/classify', { url: 'https://www.youtube.com/shorts/abc123' });
@@ -130,13 +162,17 @@ try {
     channel: 'MIT OpenCourseWare',
   });
   assert.equal(allowedUrl.data.decision, 'allow');
-  console.log('PASS 5/9: selective content classification verified');
+  console.log('PASS 7/11: selective content classification verified');
 
-  // 6. Verify recreation allowance consumption
+  // 6. Verify recreation allowance validation & consumption response parity
+  assert.equal((await api('POST', '/allowance/consume', { minutes: 0 })).status, 400);
+  assert.equal((await api('POST', '/allowance/consume', { minutes: 1441 })).status, 400);
   const consume = await api('POST', '/allowance/consume', { minutes: 45 });
   assert.equal(consume.status, 200);
   assert.ok(consume.data.usedMinutes >= 45);
-  console.log('PASS 6/9: recreation allowance consumption verified');
+  assert.equal(consume.data.remainingMinutes, consume.data.allowanceRemainingMinutes);
+  assert.equal(typeof consume.data.dailyLimitMinutes, 'number');
+  console.log('PASS 8/11: recreation allowance validation & consumption verified');
 
   // 7. Issue off-device Ed25519 emergency release token & redeem it
   const tokenJson = runCli(['sign-release', commitmentId, kp.privateKeyHex, 'permanent', 'mentor@example.com', '15']);
@@ -144,20 +180,20 @@ try {
   const relRes = await api('POST', '/commitment/release', token);
   assert.equal(relRes.status, 200);
   assert.equal(relRes.data.ok, true);
-  console.log('PASS 7/9: trusted-contact Ed25519 release token accepted');
+  console.log('PASS 9/11: trusted-contact Ed25519 release token accepted');
 
   // 8. Verify replay of used token is rejected
   const replayRes = await api('POST', '/commitment/release', token);
   assert.equal(replayRes.status, 403);
-  console.log('PASS 8/9: replayed release token rejected');
+  console.log('PASS 10/11: replayed release token rejected');
 
   // 9. Verify uninstall dry-run reports unlocked and clean
   const uninstallOut = JSON.parse(runCli(['uninstall', '--restore-hosts', '--dry-run']));
   assert.equal(uninstallOut.ok, true);
   assert.equal(uninstallOut.dryRun, true);
-  console.log('PASS 9/9: uninstall dry-run verified');
+  console.log('PASS 11/11: uninstall dry-run verified');
 
-  console.log('\nALL 9 END-TO-END USER JOURNEY CHECKS PASSED.');
+  console.log('\nALL 11 END-TO-END USER JOURNEY CHECKS PASSED.');
 } finally {
   child.kill('SIGTERM');
   await new Promise((r) => setTimeout(r, 200));
