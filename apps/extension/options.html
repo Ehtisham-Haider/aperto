@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Aperto — Selective Filter Lists</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, -apple-system, 'Segoe UI', sans-serif; background: #F8FAFC; color: #0F172A; }
+    header { background: #0F172A; color: #F8FAFC; padding: 18px 24px; }
+    .header-inner { max-width: 960px; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
+    .dot { width: 10px; height: 10px; border-radius: 999px; background: #14B8A6; }
+    .dot.off { background: #64748B; }
+    .header-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge { font-weight: 700; padding: 4px 10px; border-radius: 999px; font-size: 11px; }
+    .badge-on { background: #CCFBF1; color: #0F766E; }
+    .badge-off { background: #334155; color: #E2E8F0; }
+    .badge-lock { background: #FEF3C7; color: #92400E; }
+    .btn { border: 1px solid #CBD5E1; background: #FFFFFF; color: #0F172A; font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+    .btn:hover:not(:disabled) { background: #F1F5F9; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: #0D9488; color: #FFFFFF; border-color: #0D9488; }
+    .btn-primary:hover:not(:disabled) { background: #0F766E; }
+    main { max-width: 960px; margin: 24px auto; padding: 0 24px 48px; display: grid; gap: 20px; }
+    .banner { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: #475569; }
+    .banner.error { border-color: #FECACA; background: #FEF2F2; color: #991B1B; }
+    .banner.lock { border-color: #FDE68A; background: #FFFBEB; color: #92400E; }
+    .section-title { font-size: 13px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.08em; margin: 6px 0 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; padding: 16px; display: grid; gap: 10px; align-content: start; }
+    .card h2 { margin: 0; font-size: 15px; font-weight: 700; }
+    .card p { margin: 0; font-size: 12px; color: #64748B; line-height: 1.45; }
+    .list-form { display: flex; gap: 8px; }
+    .list-input { flex: 1; min-width: 0; border: 1px solid #CBD5E1; border-radius: 8px; padding: 7px 10px; font-size: 13px; color: #0F172A; background: #FFFFFF; }
+    .list-input:focus { outline: none; border-color: #0D9488; }
+    .list-input:disabled { background: #F1F5F9; cursor: not-allowed; }
+    .hint-error { font-size: 12px; color: #B91C1C; }
+    .items { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; background: #F1F5F9; border: 1px solid #E2E8F0; color: #0F172A; border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+    .chip.block { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
+    .chip.allow { background: #F0FDFA; border-color: #99F6E4; color: #115E59; }
+    .chip-remove { border: none; background: transparent; color: inherit; font-size: 14px; line-height: 1; padding: 0 2px; cursor: pointer; opacity: 0.7; }
+    .chip-remove:hover:not(:disabled) { opacity: 1; }
+    .chip-remove:disabled { opacity: 0.3; cursor: not-allowed; }
+    .empty { font-size: 12px; color: #94A3B8; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand"><span id="statusDot" class="dot"></span> Aperto — Filter Lists &amp; Settings</div>
+      <div class="header-meta">
+        <span id="daemonBadge" class="badge badge-off">Standalone (Offline)</span>
+        <span id="lockBadge" class="badge badge-lock" style="display:none;">Commitment Lock Active</span>
+        <button id="syncBtn" class="btn" type="button">Sync Daemon</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div id="syncMeta" class="banner">Offline — using local policy</div>
+    <div id="lockNotice" class="banner lock" style="display:none;">
+      Commitment Lock is active: you can still add items to blocklists and remove items from allowlists, but removing blocked items or adding new allowlisted items is disabled.
+    </div>
+
+    <div class="section-title">YouTube Selective Filters</div>
+    <div class="grid">
+      <section class="card">
+        <h2>Allowed Channels</h2>
+        <p>Channels always permitted on watch pages (supports @handle or channel name).</p>
+        <form id="ytAllowedChannelsForm" class="list-form">
+          <input id="ytAllowedChannelsInput" class="list-input" type="text" placeholder="e.g. 3Blue1Brown or @3blue1brown" autocomplete="off" />
+          <button id="ytAllowedChannelsAdd" class="btn btn-primary" type="submit">Add</button>
+        </form>
+        <div id="ytAllowedChannelsError" class="hint-error" style="display:none;"></div>
+        <div id="ytAllowedChannelsList" class="items"></div>
+      </section>
+
+      <section class="card">
+        <h2>Blocked Channels</h2>
+        <p>Channels blocked on watch pages (supports @handle or channel name).</p>
+        <form id="ytBlockedChannelsForm" class="list-form">
+          <input id="ytBlockedChannelsInput" class="list-input" type="text" placeholder="e.g. @distractingchannel" autocomplete="off" />
+          <button id="ytBlockedChannelsAdd" class="btn btn-primary" type="submit">Add</button>
+        </form>
+        <div id="ytBlockedChannelsError" class="hint-error" style="display:none;"></div>
+        <div id="ytBlockedChannelsList" class="items"></div>
+      </section>
+
+      <section class="card">
+        <h2>Allowed Keywords</h2>
+        <p>Keywords that identify intentional learning videos when filtering watch pages.</p>
+        <form id="ytAllowedKeywordsForm" class="list-form">
+          <input id="ytAllowedKeywordsInput" class="list-input" type="text" placeholder="e.g. tutorial, lecture, rust" autocomplete="off" />
+          <button id="ytAllowedKeywordsAdd" class="btn btn-primary" type="submit">Add</button>
+        </form>
+        <div id="ytAllowedKeywordsError" class="hint-error" style="display:none;"></div>
+        <div id="ytAllowedKeywordsList" class="items"></div>
+      </section>
+
+      <section class="card">
+        <h2>Blocked Keywords</h2>
+        <p>Keywords that hide/block distracting videos on watch pages.</p>
+        <form id="ytBlockedKeywordsForm" class="list-form">
+          <input id="ytBlockedKeywordsInput" class="list-input" type="text" placeholder="e.g. prank, reaction, gameplay" autocomplete="off" />
+          <button id="ytBlockedKeywordsAdd" class="btn btn-primary" type="submit">Add</button>
+        </form>
+        <div id="ytBlockedKeywordsError" class="hint-error" style="display:none;"></div>
+        <div id="ytBlockedKeywordsList" class="items"></div>
+      </section>
+    </div>
+
+    <div class="section-title">Instagram Selective Filters</div>
+    <div class="grid">
+      <section class="card">
+        <h2>Allowed Accounts</h2>
+        <p>Accounts you explicitly keep permitted (e.g. @nasa). Direct Messages &amp; Stories stay accessible.</p>
+        <form id="igAllowedAccountsForm" class="list-form">
+          <input id="igAllowedAccountsInput" class="list-input" type="text" placeholder="e.g. @nasa" autocomplete="off" />
+          <button id="igAllowedAccountsAdd" class="btn btn-primary" type="submit">Add</button>
+        </form>
+        <div id="igAllowedAccountsError" class="hint-error" style="display:none;"></div>
+        <div id="igAllowedAccountsList" class="items"></div>
+      </section>
+
+      <section class="card">
+        <h2>Blocked Accounts</h2>
+        <p>Profile pages blocked by Aperto (e.g. @distracting_account).</p>
+        <form id="igBlockedAccountsForm" class="list-form">
+          <input id="igBlockedAccountsInput" class="list-input" type="text" placeholder="e.g. @distracting_account" autocomplete="off" />
+          <button id="igBlockedAccountsAdd" class="btn btn-primary" type="submit">Add</button>
+        </form>
+        <div id="igBlockedAccountsError" class="hint-error" style="display:none;"></div>
+        <div id="igBlockedAccountsList" class="items"></div>
+      </section>
+    </div>
+
+    <div class="section-title">Blocked Websites</div>
+    <section class="card">
+      <h2>Blocked Domains</h2>
+      <p>Websites blocked across supported hosts. URLs and wildcards (e.g. <code>https://www.tiktok.com/</code> or <code>*.reddit.com</code>) are normalized automatically.</p>
+      <form id="blockedDomainsForm" class="list-form">
+        <input id="blockedDomainsInput" class="list-input" type="text" placeholder="e.g. reddit.com" autocomplete="off" />
+        <button id="blockedDomainsAdd" class="btn btn-primary" type="submit">Add</button>
+      </form>
+      <div id="blockedDomainsError" class="hint-error" style="display:none;"></div>
+      <div id="blockedDomainsList" class="items"></div>
+    </section>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

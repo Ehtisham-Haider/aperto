@@ -11,6 +11,8 @@ const files = [
   'content-sites.js',
   'popup.html',
   'popup.js',
+  'options.html',
+  'options.js',
 ];
 
 for (const file of files) {

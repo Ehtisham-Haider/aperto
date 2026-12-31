@@ -35,6 +35,8 @@
     .domain-remove:disabled { opacity: 0.35; cursor: not-allowed; }
     .domain-empty { font-size: 11px; color: #64748B; padding: 4px 2px; }
     .hint-error { font-size: 11px; color: #B91C1C; padding: 0 2px; }
+    .options-btn { width: 100%; border: 1px solid #CBD5E1; background: #FFFFFF; color: #0F172A; font-size: 12px; font-weight: 600; padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-top: 4px; }
+    .options-btn:hover { background: #F1F5F9; border-color: #94A3B8; }
     .section { font-size: 11px; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: 0.08em; margin-top: 4px; }
     input[type="checkbox"] { accent-color: #0D9488; width: 16px; height: 16px; cursor: pointer; }
   </style>
@@ -79,6 +81,7 @@
     </form>
     <div id="domainError" class="hint-error" style="display:none;"></div>
     <div id="domainList" class="domain-list"></div>
+    <button id="optionsBtn" class="options-btn" type="button">Manage Filter Lists &amp; Settings</button>
   </main>
   <script src="popup.js"></script>
 </body>
