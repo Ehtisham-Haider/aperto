@@ -103,6 +103,7 @@ test('background.js syncs policy & schedule over loopback HTTP, reports blocked 
           body: {
             enabled: true,
             youtube: {
+              blockEntireSite: true,
               blockShorts: true,
               hideHomeFeed: true,
               hideRecommendations: true,
@@ -113,9 +114,10 @@ test('background.js syncs policy & schedule over loopback HTTP, reports blocked 
               blockedKeywords: ['prank'],
             },
             instagram: {
+              blockEntireSite: false,
               blockReels: true,
               blockExplore: true,
-              hideSuggested: true,
+              hideSuggestedPosts: false,
               allowedAccounts: ['nasa'],
               blockedAccounts: ['spam_account'],
             },
@@ -143,8 +145,8 @@ test('background.js syncs policy & schedule over loopback HTTP, reports blocked 
       commitmentLocked: false,
       blockedDate: '2020-01-01',
       blockedTodayCount: 9,
-      youtube: { blockShorts: false, allowedChannels: ['Old'] },
-      instagram: { blockReels: false },
+      youtube: { blockEntireSite: false, blockShorts: false, allowedChannels: ['Old'] },
+      instagram: { blockEntireSite: true, blockReels: false, hideSuggested: true },
       blockedDomains: ['example.com'],
     });
 
@@ -158,6 +160,10 @@ test('background.js syncs policy & schedule over loopback HTTP, reports blocked 
     assert.equal(s.blockedTodayCount, 0, 'Stale date should roll over to 0 during sync');
     assert.deepEqual([...s.youtube.allowedChannels], ['3Blue1Brown']);
     assert.deepEqual([...s.youtube.blockedChannels], ['@distraction']);
+    assert.equal(s.youtube.blockEntireSite, true, 'Daemon youtube.blockEntireSite should override local default');
+    assert.equal(s.instagram.blockEntireSite, false, 'Daemon instagram.blockEntireSite should override local state');
+    assert.equal(s.instagram.hideSuggested, false, 'Daemon hideSuggestedPosts must normalize to extension hideSuggested');
+    assert.equal(s.instagram.hideSuggestedPosts, false, 'hideSuggestedPosts parity should be preserved');
     assert.deepEqual([...s.instagram.blockedAccounts], ['spam_account']);
     assert.deepEqual([...s.blockedDomains], ['tiktok.com', 'reddit.com']);
     assert.equal(s.schedule?.activeMode, 'focus');

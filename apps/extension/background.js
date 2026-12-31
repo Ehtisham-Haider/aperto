@@ -82,6 +82,9 @@ async function syncFromDaemon() {
     const counter = normalizeDailyCounter(existing);
     const remoteYt = remote.youtube && typeof remote.youtube === 'object' ? remote.youtube : {};
     const remoteIg = remote.instagram && typeof remote.instagram === 'object' ? remote.instagram : {};
+    const remoteHideSuggested = typeof remoteIg.hideSuggestedPosts === 'boolean'
+      ? remoteIg.hideSuggestedPosts
+      : (typeof remoteIg.hideSuggested === 'boolean' ? remoteIg.hideSuggested : Boolean(existing.instagram?.hideSuggested ?? existing.instagram?.hideSuggestedPosts));
     const merged = {
       ...existing,
       ...counter,
@@ -89,6 +92,7 @@ async function syncFromDaemon() {
       youtube: {
         ...existing.youtube,
         ...remoteYt,
+        blockEntireSite: typeof remoteYt.blockEntireSite === 'boolean' ? remoteYt.blockEntireSite : Boolean(existing.youtube?.blockEntireSite),
         allowedChannels: mergeStringList(remoteYt.allowedChannels, existing.youtube?.allowedChannels),
         blockedChannels: mergeStringList(remoteYt.blockedChannels, existing.youtube?.blockedChannels),
         allowedKeywords: mergeStringList(remoteYt.allowedKeywords, existing.youtube?.allowedKeywords),
@@ -97,6 +101,9 @@ async function syncFromDaemon() {
       instagram: {
         ...existing.instagram,
         ...remoteIg,
+        blockEntireSite: typeof remoteIg.blockEntireSite === 'boolean' ? remoteIg.blockEntireSite : Boolean(existing.instagram?.blockEntireSite),
+        hideSuggested: Boolean(remoteHideSuggested),
+        hideSuggestedPosts: Boolean(remoteHideSuggested),
         allowedAccounts: mergeStringList(remoteIg.allowedAccounts, existing.instagram?.allowedAccounts),
         blockedAccounts: mergeStringList(remoteIg.blockedAccounts, existing.instagram?.blockedAccounts),
       },

@@ -222,6 +222,8 @@ test('content-instagram.js injects hideSuggested CSS, blocks blockedAccounts pro
 test('popup.js locks active toggles under Commitment Lock, shows schedule status, and prevents weakening on save', async () => {
   const code = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
   const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
+  assert.ok(html.includes('id="ytBlockSite"'));
+  assert.ok(html.includes('id="igBlockSite"'));
   assert.ok(html.includes('id="igSuggested"'));
   assert.ok(html.includes('id="scheduleRow"'));
 
@@ -240,7 +242,7 @@ test('popup.js locks active toggles under Commitment Lock, shows schedule status
   });
 
   class FakeHTMLInputElement {}
-  const inputIds = ['enabled', 'ytShorts', 'ytHome', 'ytRecs', 'ytAuto', 'igReels', 'igExplore', 'igSuggested'];
+  const inputIds = ['enabled', 'ytBlockSite', 'ytShorts', 'ytHome', 'ytRecs', 'ytAuto', 'igBlockSite', 'igReels', 'igExplore', 'igSuggested'];
   for (const id of inputIds) {
     const n = new FakeHTMLInputElement();
     Object.assign(n, makeNode(id, true));
@@ -257,8 +259,8 @@ test('popup.js locks active toggles under Commitment Lock, shows schedule status
     blockedDate: '2020-01-01',
     blockedTodayCount: 42,
     schedule: { activeMode: 'focus', restrictionsActive: true, allowanceRemainingMinutes: 20, dailyLimitMinutes: 30 },
-    youtube: { blockShorts: true, hideHomeFeed: true, hideRecommendations: false, disableAutoplay: true },
-    instagram: { blockReels: true, blockExplore: true, hideSuggested: true },
+    youtube: { blockEntireSite: true, blockShorts: true, hideHomeFeed: true, hideRecommendations: false, disableAutoplay: true },
+    instagram: { blockEntireSite: false, blockReels: true, blockExplore: true, hideSuggestedPosts: true },
   };
 
   const sandbox = {
@@ -285,24 +287,33 @@ test('popup.js locks active toggles under Commitment Lock, shows schedule status
   assert.equal(nodes.get('lockBadge').style.display, 'inline-block');
 
   assert.equal(nodes.get('enabled').disabled, true);
+  assert.equal(nodes.get('ytBlockSite').disabled, true);
   assert.equal(nodes.get('ytShorts').disabled, true);
   assert.equal(nodes.get('ytHome').disabled, true);
   assert.equal(nodes.get('ytRecs').disabled, false, 'Unchecked filter can still be turned ON while locked');
+  assert.equal(nodes.get('igBlockSite').disabled, false, 'Unchecked blockEntireSite can still be turned ON while locked');
   assert.equal(nodes.get('igReels').disabled, true);
+  assert.equal(nodes.get('igSuggested').checked, true, 'Should read hideSuggestedPosts fallback');
   assert.equal(nodes.get('igSuggested').disabled, true);
 
   // Attempt to bypass disabled state and turn off active locked filters.
   nodes.get('enabled').checked = false;
+  nodes.get('ytBlockSite').checked = false;
   nodes.get('ytShorts').checked = false;
   nodes.get('igSuggested').checked = false;
   nodes.get('ytRecs').checked = true;
+  nodes.get('igBlockSite').checked = true;
   await nodes.get('ytRecs').listeners.change();
 
   assert.equal(stored.enabled, true, 'Commitment Lock must prevent disabling enabled');
+  assert.equal(stored.youtube.blockEntireSite, true, 'Commitment Lock must prevent weakening YouTube blockEntireSite');
   assert.equal(stored.youtube.blockShorts, true, 'Commitment Lock must prevent weakening blockShorts');
   assert.equal(stored.instagram.hideSuggested, true, 'Commitment Lock must prevent weakening hideSuggested');
+  assert.equal(stored.instagram.hideSuggestedPosts, true, 'Commitment Lock must preserve hideSuggestedPosts parity');
+  assert.equal(stored.instagram.blockEntireSite, true, 'Commitment Lock allows tightening Instagram blockEntireSite');
   assert.equal(stored.youtube.hideRecommendations, true, 'Commitment Lock allows tightening hideRecommendations');
   assert.equal(nodes.get('ytRecs').disabled, true, 'Newly enabled locked toggle becomes disabled');
+  assert.equal(nodes.get('igBlockSite').disabled, true, 'Newly enabled blockEntireSite toggle becomes disabled');
 });
 
 test('background.js resets blockedTodayCount on calendar day rollover', async () => {
