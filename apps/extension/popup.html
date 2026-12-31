@@ -21,6 +21,20 @@
     .badge-lock { background: #FEF3C7; color: #92400E; }
     .sync-btn { border: 1px solid #CBD5E1; background: #FFFFFF; color: #0F172A; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
     .sync-btn:hover { background: #F1F5F9; }
+    .sync-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .sync-meta { font-size: 10px; color: #64748B; padding: 0 4px; margin-top: -4px; }
+    .sync-meta.error { color: #B91C1C; }
+    .domain-form { display: flex; gap: 6px; }
+    .domain-input { flex: 1; min-width: 0; border: 1px solid #CBD5E1; border-radius: 8px; padding: 6px 9px; font-size: 12px; color: #0F172A; background: #FFFFFF; }
+    .domain-input:focus { outline: none; border-color: #0D9488; }
+    .domain-list { display: grid; gap: 6px; max-height: 132px; overflow-y: auto; }
+    .domain-item { display: flex; align-items: center; justify-content: space-between; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+    .domain-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .domain-remove { border: none; background: transparent; color: #64748B; font-size: 14px; line-height: 1; padding: 2px 5px; border-radius: 4px; cursor: pointer; }
+    .domain-remove:hover:not(:disabled) { background: #FEE2E2; color: #B91C1C; }
+    .domain-remove:disabled { opacity: 0.35; cursor: not-allowed; }
+    .domain-empty { font-size: 11px; color: #64748B; padding: 4px 2px; }
+    .hint-error { font-size: 11px; color: #B91C1C; padding: 0 2px; }
     .section { font-size: 11px; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: 0.08em; margin-top: 4px; }
     input[type="checkbox"] { accent-color: #0D9488; width: 16px; height: 16px; cursor: pointer; }
   </style>
@@ -38,6 +52,7 @@
       <span id="lockBadge" class="badge badge-lock" style="display:none;">Locked</span>
       <button id="syncBtn" class="sync-btn" type="button">Sync</button>
     </div>
+    <div id="syncMeta" class="sync-meta">Offline — using local policy</div>
     <div class="stat">
       <span>Distractions filtered today</span>
       <strong id="blockedCount">0</strong>
@@ -57,6 +72,13 @@
     <label class="row"><span>Block Reels</span><input id="igReels" type="checkbox" checked /></label>
     <label class="row"><span>Block Explore</span><input id="igExplore" type="checkbox" checked /></label>
     <label class="row"><span>Hide Suggested</span><input id="igSuggested" type="checkbox" checked /></label>
+    <div class="section">Blocked Websites</div>
+    <form id="domainForm" class="domain-form">
+      <input id="domainInput" class="domain-input" type="text" placeholder="e.g. reddit.com" autocomplete="off" />
+      <button id="addDomainBtn" class="sync-btn" type="submit">Add</button>
+    </form>
+    <div id="domainError" class="hint-error" style="display:none;"></div>
+    <div id="domainList" class="domain-list"></div>
   </main>
   <script src="popup.js"></script>
 </body>

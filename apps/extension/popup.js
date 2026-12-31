@@ -8,6 +8,7 @@ const ids = {
   daemonBadge: document.getElementById('daemonBadge'),
   lockBadge: document.getElementById('lockBadge'),
   syncBtn: document.getElementById('syncBtn'),
+  syncMeta: document.getElementById('syncMeta'),
   ytBlockSite: document.getElementById('ytBlockSite'),
   ytShorts: document.getElementById('ytShorts'),
   ytHome: document.getElementById('ytHome'),
@@ -17,6 +18,11 @@ const ids = {
   igReels: document.getElementById('igReels'),
   igExplore: document.getElementById('igExplore'),
   igSuggested: document.getElementById('igSuggested'),
+  domainForm: document.getElementById('domainForm'),
+  domainInput: document.getElementById('domainInput'),
+  addDomainBtn: document.getElementById('addDomainBtn'),
+  domainError: document.getElementById('domainError'),
+  domainList: document.getElementById('domainList'),
 };
 
 function todayKey(date = new Date()) {
@@ -35,7 +41,109 @@ function lockedFlag(locked, currentValue, requestedValue) {
   return locked && Boolean(currentValue) ? true : Boolean(requestedValue);
 }
 
-function render(s) {
+function normalizeDomainRule(raw) {
+  let rule = String(raw ?? '').trim().toLowerCase();
+  if (!rule) return '';
+  rule = rule.replace(/^[a-z]+:\/\//, '');
+  rule = rule.split(/[/?#]/)[0];
+  rule = rule.replace(/:\d+$/, '');
+  rule = rule.replace(/^\*\./, '');
+  rule = rule.replace(/^www\./, '');
+  rule = rule.replace(/\.$/, '');
+  return rule;
+}
+
+function isValidDomainRule(rule) {
+  return Boolean(rule) && rule.includes('.') && /^[a-z0-9.-]+$/.test(rule) && !rule.includes('..') && !rule.startsWith('.') && !rule.startsWith('-');
+}
+
+function normalizeDomainList(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const normalized = normalizeDomainRule(item);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+function formatSyncTime(isoString) {
+  if (!isoString) return '';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return date.toISOString().slice(11, 16);
+  }
+}
+
+function formatSyncMeta(s, syncFailed = false) {
+  if (syncFailed) return 'Sync failed — keeping local policy';
+  const time = formatSyncTime(s?.lastSyncedAt);
+  if (s?.daemonConnected) {
+    return time ? `Last synced: ${time}` : 'Connected to local daemon';
+  }
+  return time ? `Offline — last synced ${time}` : 'Offline — using local policy';
+}
+
+function setDomainError(message = '') {
+  if (!ids.domainError) return;
+  if (message) {
+    ids.domainError.textContent = message;
+    ids.domainError.style.display = 'block';
+  } else {
+    ids.domainError.textContent = '';
+    ids.domainError.style.display = 'none';
+  }
+}
+
+function renderDomains(s, onRemove) {
+  if (!ids.domainList || !document.createElement) return;
+  const locked = Boolean(s.commitmentLocked);
+  const domains = normalizeDomainList(s.blockedDomains);
+  const children = [];
+
+  if (domains.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'domain-empty';
+    empty.textContent = 'No blocked websites configured.';
+    children.push(empty);
+  } else {
+    for (const domain of domains) {
+      const row = document.createElement('div');
+      row.className = 'domain-item';
+
+      const name = document.createElement('span');
+      name.className = 'domain-name';
+      name.textContent = domain;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'domain-remove';
+      btn.textContent = '×';
+      btn.disabled = locked;
+      btn.title = locked ? 'Locked by Commitment Lock' : `Remove ${domain}`;
+      btn.setAttribute?.('aria-label', `Remove ${domain}`);
+      btn.addEventListener?.('click', () => onRemove?.(domain));
+
+      row.append(name, btn);
+      children.push(row);
+    }
+  }
+
+  if (typeof ids.domainList.replaceChildren === 'function') {
+    ids.domainList.replaceChildren(...children);
+  } else {
+    ids.domainList.children = children;
+  }
+}
+
+function render(s, { syncFailed = false, onRemoveDomain = null } = {}) {
   const locked = Boolean(s.commitmentLocked);
   ids.enabled.checked = Boolean(s.enabled);
   ids.enabled.disabled = locked && Boolean(s.enabled);
@@ -62,6 +170,10 @@ function render(s) {
   if (ids.daemonBadge) {
     ids.daemonBadge.textContent = s.daemonConnected ? 'Daemon Connected' : 'Standalone (Offline)';
     ids.daemonBadge.className = `badge ${s.daemonConnected ? 'badge-on' : 'badge-off'}`;
+  }
+  if (ids.syncMeta) {
+    ids.syncMeta.textContent = formatSyncMeta(s, syncFailed);
+    ids.syncMeta.className = `sync-meta${syncFailed ? ' error' : ''}`;
   }
   if (ids.lockBadge) {
     ids.lockBadge.style.display = locked ? 'inline-block' : 'none';
@@ -95,6 +207,7 @@ function render(s) {
     ids.igSuggested.checked = igSuggestedVal;
     ids.igSuggested.disabled = locked && igSuggestedVal;
   }
+  renderDomains(s, onRemoveDomain);
 }
 
 async function load() {
@@ -102,6 +215,7 @@ async function load() {
   let s = data.apertoSettings ?? {
     enabled: true,
     daemonConnected: false,
+    lastSyncedAt: null,
     commitmentLocked: false,
     youtube: { blockEntireSite: false, blockShorts: true, hideHomeFeed: true, hideRecommendations: true, disableAutoplay: true },
     instagram: { blockEntireSite: false, blockReels: true, blockExplore: true, hideSuggested: true, hideSuggestedPosts: true, allowedAccounts: [], blockedAccounts: [] },
@@ -109,7 +223,45 @@ async function load() {
     blockedDate: todayKey(),
     blockedTodayCount: 0,
   };
-  render(s);
+
+  const removeDomain = async (domain) => {
+    if (Boolean(s.commitmentLocked)) {
+      setDomainError('Cannot remove blocked websites while Commitment Lock is active.');
+      return;
+    }
+    const target = normalizeDomainRule(domain);
+    const nextDomains = normalizeDomainList(s.blockedDomains).filter((d) => d !== target);
+    const updated = { ...s, blockedDomains: nextDomains };
+    s = updated;
+    await chrome.storage.local.set({ apertoSettings: updated });
+    setDomainError('');
+    renderView();
+  };
+
+  const renderView = (syncFailed = false) => {
+    render(s, { syncFailed, onRemoveDomain: removeDomain });
+  };
+
+  const addDomain = async (rawValue) => {
+    const normalized = normalizeDomainRule(rawValue);
+    if (!isValidDomainRule(normalized)) {
+      setDomainError('Enter a valid domain (e.g. reddit.com).');
+      return;
+    }
+    const current = normalizeDomainList(s.blockedDomains);
+    if (current.includes(normalized)) {
+      setDomainError(`${normalized} is already blocked.`);
+      return;
+    }
+    const updated = { ...s, blockedDomains: [...current, normalized] };
+    s = updated;
+    await chrome.storage.local.set({ apertoSettings: updated });
+    if (ids.domainInput) ids.domainInput.value = '';
+    setDomainError('');
+    renderView();
+  };
+
+  renderView();
 
   const save = async () => {
     const locked = Boolean(s.commitmentLocked);
@@ -145,21 +297,28 @@ async function load() {
     };
     s = updated;
     await chrome.storage.local.set({ apertoSettings: updated });
-    render(updated);
+    renderView();
   };
 
   Object.values(ids).forEach((el) => {
-    if (el instanceof HTMLInputElement) el.addEventListener('change', save);
+    if (el instanceof HTMLInputElement && el !== ids.domainInput) {
+      el.addEventListener('change', save);
+    }
+  });
+
+  ids.domainForm?.addEventListener?.('submit', async (ev) => {
+    ev?.preventDefault?.();
+    await addDomain(ids.domainInput?.value ?? '');
   });
 
   ids.syncBtn?.addEventListener('click', () => {
     ids.syncBtn.textContent = '…';
-    chrome.runtime.sendMessage({ type: 'APERTO_SYNC_DAEMON' }, async () => {
+    chrome.runtime.sendMessage({ type: 'APERTO_SYNC_DAEMON' }, async (res) => {
       const fresh = await chrome.storage.local.get('apertoSettings');
       if (fresh.apertoSettings) {
         s = fresh.apertoSettings;
-        render(s);
       }
+      renderView(res?.ok === false);
       ids.syncBtn.textContent = 'Sync';
     });
   });

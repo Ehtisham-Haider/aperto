@@ -73,7 +73,8 @@
         a[href^="/explore/"] { display: none !important; }
       `);
     }
-    if (ig.hideSuggested) {
+    const hideSuggested = Boolean(ig.hideSuggested ?? ig.hideSuggestedPosts);
+    if (hideSuggested) {
       rules.push(`
         [aria-label="Suggested for you"],
         [data-pagelet="SuggestedForYou"],
