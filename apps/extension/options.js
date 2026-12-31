@@ -340,6 +340,35 @@ async function init() {
   const data = await chrome.storage.local.get('apertoSettings');
   let settings = data?.apertoSettings ?? DEFAULT_SETTINGS;
 
+  const pushPolicy = (updated, cfg) => {
+    if (!chrome.runtime?.sendMessage) return;
+    chrome.runtime.sendMessage({ type: 'APERTO_PUSH_POLICY', settings: updated }, async (res) => {
+      if (!res) return;
+      const fresh = await chrome.storage.local.get('apertoSettings');
+      if (fresh?.apertoSettings) {
+        settings = fresh.apertoSettings;
+      }
+      if (res.locked) {
+        const msg = res.error || 'Blocked by Commitment Lock.';
+        if (cfg) setError(cfg, msg);
+        renderView(true);
+        if (headerIds.syncMeta) {
+          headerIds.syncMeta.textContent = msg;
+          headerIds.syncMeta.className = 'banner error';
+        }
+        return;
+      }
+      if (res.ok === true) {
+        renderView(false);
+        return;
+      }
+      if (!res.offline && res.ok === false) {
+        if (cfg && res.error) setError(cfg, res.error);
+        renderView(true);
+      }
+    });
+  };
+
   const removeItem = async (cfg, targetValue) => {
     if (Boolean(settings.commitmentLocked) && cfg.kind === 'blocklist') {
       setError(cfg, 'Cannot remove blocked items while Commitment Lock is active.');
@@ -351,6 +380,7 @@ async function init() {
     await chrome.storage.local.set({ apertoSettings: settings });
     setError(cfg, '');
     renderView();
+    pushPolicy(settings, cfg);
   };
 
   const renderView = (syncFailed = false) => {
@@ -379,6 +409,7 @@ async function init() {
     if (inputEl) inputEl.value = '';
     setError(cfg, '');
     renderView();
+    pushPolicy(settings, cfg);
   };
 
   renderView();

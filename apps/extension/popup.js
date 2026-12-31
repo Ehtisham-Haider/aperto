@@ -225,6 +225,35 @@ async function load() {
     blockedTodayCount: 0,
   };
 
+  const pushPolicy = (updated, { showErrorInDomain = false } = {}) => {
+    if (!chrome.runtime?.sendMessage) return;
+    chrome.runtime.sendMessage({ type: 'APERTO_PUSH_POLICY', settings: updated }, async (res) => {
+      if (!res) return;
+      const fresh = await chrome.storage.local.get('apertoSettings');
+      if (fresh?.apertoSettings) {
+        s = fresh.apertoSettings;
+      }
+      if (res.locked) {
+        const msg = res.error || 'Blocked by Commitment Lock.';
+        if (showErrorInDomain) setDomainError(msg);
+        renderView(true);
+        if (ids.syncMeta) {
+          ids.syncMeta.textContent = msg;
+          ids.syncMeta.className = 'sync-meta error';
+        }
+        return;
+      }
+      if (res.ok === true) {
+        renderView(false);
+        return;
+      }
+      if (!res.offline && res.ok === false) {
+        if (showErrorInDomain && res.error) setDomainError(res.error);
+        renderView(true);
+      }
+    });
+  };
+
   const removeDomain = async (domain) => {
     if (Boolean(s.commitmentLocked)) {
       setDomainError('Cannot remove blocked websites while Commitment Lock is active.');
@@ -237,6 +266,7 @@ async function load() {
     await chrome.storage.local.set({ apertoSettings: updated });
     setDomainError('');
     renderView();
+    pushPolicy(updated, { showErrorInDomain: true });
   };
 
   const renderView = (syncFailed = false) => {
@@ -260,6 +290,7 @@ async function load() {
     if (ids.domainInput) ids.domainInput.value = '';
     setDomainError('');
     renderView();
+    pushPolicy(updated, { showErrorInDomain: true });
   };
 
   renderView();
@@ -299,6 +330,7 @@ async function load() {
     s = updated;
     await chrome.storage.local.set({ apertoSettings: updated });
     renderView();
+    pushPolicy(updated);
   };
 
   Object.values(ids).forEach((el) => {
