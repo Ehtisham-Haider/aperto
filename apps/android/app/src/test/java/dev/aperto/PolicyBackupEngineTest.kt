@@ -188,4 +188,70 @@ class PolicyBackupEngineTest {
         assertFalse(PolicyBackupEngine.parseJson("{\"a\": \"\\u0041\"}").isFailure)
         assertEquals("A", (PolicyBackupEngine.parseJson("{\"a\": \"\\u0041\"}").getOrThrow() as Map<*, *>)["a"])
     }
+
+    @Test
+    fun domainPresetCatalogProvidesUniqueValidDomainsAndLabels() {
+        val domains = PolicyBackupEngine.COMMON_DISTRACTING_DOMAINS.map { it.domain }
+        assertTrue(domains.size >= 10)
+        assertEquals(domains.size, domains.toSet().size)
+        assertTrue(domains.all { PolicyBackupEngine.normalizeDomainRule(it) == it })
+
+        assertEquals("Reddit", PolicyBackupEngine.findDomainPreset("https://www.reddit.com/r/all")?.displayName)
+        assertEquals("TikTok", PolicyBackupEngine.displayLabelForDomain("*.TIKTOK.COM."))
+        assertEquals("example.org", PolicyBackupEngine.displayLabelForDomain("example.org"))
+        assertEquals("", PolicyBackupEngine.displayLabelForDomain("   "))
+    }
+
+    @Test
+    fun filterDomainPresetsSupportsCategoryAndDotBoundaryMatching() {
+        val all = PolicyBackupEngine.filterDomainPresets("")
+        assertEquals(PolicyBackupEngine.COMMON_DISTRACTING_DOMAINS.size, all.size)
+
+        val video = PolicyBackupEngine.filterDomainPresets("", "video")
+        assertTrue(video.any { it.domain == "youtube.com" })
+        assertTrue(video.any { it.domain == "netflix.com" })
+        assertTrue(video.all { it.category == "video" })
+
+        // Dot-boundary matching prevents "x.com" from matching "netflix.com"
+        val xOnly = PolicyBackupEngine.filterDomainPresets("x.com")
+        assertEquals(listOf("x.com"), xOnly.map { it.domain })
+
+        val hackerNews = PolicyBackupEngine.filterDomainPresets("hacker", "forum")
+        assertEquals(listOf("news.ycombinator.com"), hackerNews.map { it.domain })
+
+        assertTrue(PolicyBackupEngine.filterDomainPresets("nonexistent-domain-xyz").isEmpty())
+    }
+
+    @Test
+    fun toggleBlockedDomainEnforcesValidationNormalizationAndCommitmentLock() {
+        val initial = setOf("https://www.tiktok.com/")
+
+        // Tightening (adding) succeeds even when locked
+        val added = PolicyBackupEngine.toggleBlockedDomain(initial, "*.Reddit.COM/r/all", effectivelyLocked = true)
+        assertTrue(added.isSuccess)
+        assertEquals(setOf("tiktok.com", "reddit.com"), added.getOrThrow())
+
+        // Weakening (removing) is rejected when locked
+        assertTrue(PolicyBackupEngine.toggleBlockedDomain(initial, "tiktok.com", effectivelyLocked = true).isFailure)
+
+        // Removing succeeds when unlocked
+        val removed = PolicyBackupEngine.toggleBlockedDomain(initial, "www.tiktok.com", effectivelyLocked = false)
+        assertTrue(removed.isSuccess)
+        assertTrue(removed.getOrThrow().isEmpty())
+
+        // Invalid domain rejected
+        assertTrue(PolicyBackupEngine.toggleBlockedDomain(initial, "localhost", effectivelyLocked = false).isFailure)
+    }
+
+    @Test
+    fun blockPairedDomainsForPackagesAddsMissingPresetDomainsWithoutRemovingExisting() {
+        val currentDomains = setOf("custom.example", "tiktok.com")
+        val blockedPackages = setOf("com.zhiliaoapp.musically", "com.reddit.frontpage", "com.twitter.android")
+
+        val missing = PolicyBackupEngine.missingPairedDomainsForPackages(currentDomains, blockedPackages)
+        assertEquals(setOf("x.com", "twitter.com", "reddit.com"), missing)
+
+        val synced = PolicyBackupEngine.blockPairedDomainsForPackages(currentDomains, blockedPackages)
+        assertEquals(setOf("custom.example", "tiktok.com", "x.com", "twitter.com", "reddit.com"), synced)
+    }
 }
