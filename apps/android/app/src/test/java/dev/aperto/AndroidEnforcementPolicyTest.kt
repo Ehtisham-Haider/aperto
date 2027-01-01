@@ -427,4 +427,99 @@ class AndroidEnforcementPolicyTest {
         assertFalse(noneEligible.startAppMonitor)
         assertTrue(noneEligible.reason.contains("No eligible service"))
     }
+
+    @Test
+    fun resolveSnoozeRequestEnforcesLockAllowanceCapAndRollover() {
+        val now = java.time.LocalDateTime.of(2027, 1, 2, 12, 0)
+        val baseAllowance = AndroidAllowanceState(
+            dailyLimitMinutes = 30,
+            usedMinutes = 10,
+            resetHour = 4,
+            resetMinute = 0,
+            lastResetDate = "2027-01-02"
+        )
+
+        // Commitment Lock always denies snooze even when allowance remains.
+        val locked = AndroidEnforcementPolicy.resolveSnoozeRequest(
+            blockedPackage = "com.zhiliaoapp.musically",
+            commitmentLocked = true,
+            allowance = baseAllowance,
+            requestedMinutes = 5,
+            now = now
+        )
+        assertFalse(locked.allowed)
+        assertEquals(0, locked.grantedMinutes)
+        assertEquals(20, locked.remainingAfter)
+        assertTrue(locked.reason.contains("Commitment Lock"))
+
+        // Blank package is rejected.
+        val blankPkg = AndroidEnforcementPolicy.resolveSnoozeRequest(
+            blockedPackage = "  ",
+            commitmentLocked = false,
+            allowance = baseAllowance,
+            requestedMinutes = 5,
+            now = now
+        )
+        assertFalse(blankPkg.allowed)
+        assertEquals(0, blankPkg.grantedMinutes)
+
+        // Full 5m snooze deducts 5m from daily allowance.
+        val fullGrant = AndroidEnforcementPolicy.resolveSnoozeRequest(
+            blockedPackage = "com.zhiliaoapp.musically",
+            commitmentLocked = false,
+            allowance = baseAllowance,
+            requestedMinutes = 5,
+            now = now
+        )
+        assertTrue(fullGrant.allowed)
+        assertEquals(5, fullGrant.grantedMinutes)
+        assertEquals(5 * 60_000L, fullGrant.durationMs)
+        assertEquals(20, fullGrant.remainingBefore)
+        assertEquals(15, fullGrant.remainingAfter)
+        assertEquals(15, fullGrant.updatedAllowance.usedMinutes)
+
+        // Remaining < requested caps the snooze at the remaining minutes (3m).
+        val partialAllowance = baseAllowance.copy(usedMinutes = 27)
+        val partialGrant = AndroidEnforcementPolicy.resolveSnoozeRequest(
+            blockedPackage = "com.zhiliaoapp.musically",
+            commitmentLocked = false,
+            allowance = partialAllowance,
+            requestedMinutes = 5,
+            now = now
+        )
+        assertTrue(partialGrant.allowed)
+        assertEquals(3, partialGrant.grantedMinutes)
+        assertEquals(3 * 60_000L, partialGrant.durationMs)
+        assertEquals(0, partialGrant.remainingAfter)
+        assertTrue(partialGrant.reason.contains("final 3m"))
+
+        // Exhausted allowance denies snooze with reset boundary.
+        val exhaustedAllowance = baseAllowance.copy(usedMinutes = 30)
+        val exhausted = AndroidEnforcementPolicy.resolveSnoozeRequest(
+            blockedPackage = "com.zhiliaoapp.musically",
+            commitmentLocked = false,
+            allowance = exhaustedAllowance,
+            requestedMinutes = 5,
+            now = now
+        )
+        assertFalse(exhausted.allowed)
+        assertEquals(0, exhausted.grantedMinutes)
+        assertTrue(exhausted.reason.contains("exhausted"))
+        assertTrue(exhausted.reason.contains("04:00"))
+
+        // Next budget day rolls over usedMinutes and allows snooze again.
+        val nextDay = java.time.LocalDateTime.of(2027, 1, 3, 5, 0)
+        val rolledGrant = AndroidEnforcementPolicy.resolveSnoozeRequest(
+            blockedPackage = "com.zhiliaoapp.musically",
+            commitmentLocked = false,
+            allowance = exhaustedAllowance,
+            requestedMinutes = 5,
+            now = nextDay
+        )
+        assertTrue(rolledGrant.allowed)
+        assertEquals(5, rolledGrant.grantedMinutes)
+        assertEquals(30, rolledGrant.remainingBefore)
+        assertEquals(25, rolledGrant.remainingAfter)
+        assertEquals("2027-01-03", rolledGrant.updatedAllowance.lastResetDate)
+    }
 }
