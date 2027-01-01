@@ -61,6 +61,12 @@ fun ApertoApp(store: PolicyStore) {
     var vpnActive by remember { mutableStateOf(ApertoVpnService.isRunning) }
     var blockedDnsCount by remember { mutableLongStateOf(ApertoVpnService.blockedDnsCount) }
     var allowedDnsCount by remember { mutableLongStateOf(ApertoVpnService.allowedDnsCount) }
+    var upstreamFailureCount by remember { mutableLongStateOf(ApertoVpnService.upstreamFailureCount) }
+    var lastBlockedDomain by remember { mutableStateOf(ApertoVpnService.lastBlockedDomain) }
+    var upstreamDnsServers by remember { mutableStateOf(ApertoVpnService.upstreamDnsServers) }
+    var usingFallbackDnsOnly by remember { mutableStateOf(ApertoVpnService.usingFallbackDnsOnly) }
+    var privateDnsActive by remember { mutableStateOf(ApertoVpnService.privateDnsActive) }
+    var privateDnsServerName by remember { mutableStateOf(ApertoVpnService.privateDnsServerName) }
     var appMonitorActive by remember { mutableStateOf(AppBlockMonitorService.isRunning) }
     var hasUsageAccess by remember { mutableStateOf(AppBlockMonitorService.hasUsageStatsPermission(context)) }
     var hasOverlayPermission by remember { mutableStateOf(AppBlockMonitorService.hasOverlayPermission(context)) }
@@ -72,10 +78,21 @@ fun ApertoApp(store: PolicyStore) {
     var tab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(tab) {
+        var tick = 0
         while (true) {
+            if (tick % 5 == 0) {
+                ApertoVpnService.inspectNetworkDnsStatus(context)
+            }
+            tick++
             vpnActive = ApertoVpnService.isRunning
             blockedDnsCount = ApertoVpnService.blockedDnsCount
             allowedDnsCount = ApertoVpnService.allowedDnsCount
+            upstreamFailureCount = ApertoVpnService.upstreamFailureCount
+            lastBlockedDomain = ApertoVpnService.lastBlockedDomain
+            upstreamDnsServers = ApertoVpnService.upstreamDnsServers
+            usingFallbackDnsOnly = ApertoVpnService.usingFallbackDnsOnly
+            privateDnsActive = ApertoVpnService.privateDnsActive
+            privateDnsServerName = ApertoVpnService.privateDnsServerName
             appMonitorActive = AppBlockMonitorService.isRunning
             hasUsageAccess = AppBlockMonitorService.hasUsageStatsPermission(context)
             hasOverlayPermission = AppBlockMonitorService.hasOverlayPermission(context)
@@ -180,6 +197,12 @@ fun ApertoApp(store: PolicyStore) {
                     vpnActive = vpnActive,
                     blockedDnsCount = blockedDnsCount,
                     allowedDnsCount = allowedDnsCount,
+                    upstreamFailureCount = upstreamFailureCount,
+                    lastBlockedDomain = lastBlockedDomain,
+                    upstreamDnsServers = upstreamDnsServers,
+                    usingFallbackDnsOnly = usingFallbackDnsOnly,
+                    privateDnsActive = privateDnsActive,
+                    privateDnsServerName = privateDnsServerName,
                     appMonitorActive = appMonitorActive,
                     hasUsageAccess = hasUsageAccess,
                     hasOverlayPermission = hasOverlayPermission,
@@ -200,6 +223,7 @@ fun ApertoApp(store: PolicyStore) {
                         )
                     },
                     onOpenAccessibilitySettings = { openSystemSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    onOpenNetworkSettings = { openSystemSettings(Intent(Settings.ACTION_WIRELESS_SETTINGS)) },
                     onConsumeAllowance = { mins ->
                         val result = ScheduleEngine.consumeAllowance(
                             allowance = state.toAllowanceState(),
@@ -281,6 +305,12 @@ private fun DashboardScreen(
     vpnActive: Boolean,
     blockedDnsCount: Long,
     allowedDnsCount: Long,
+    upstreamFailureCount: Long,
+    lastBlockedDomain: String,
+    upstreamDnsServers: List<String>,
+    usingFallbackDnsOnly: Boolean,
+    privateDnsActive: Boolean,
+    privateDnsServerName: String,
     appMonitorActive: Boolean,
     hasUsageAccess: Boolean,
     hasOverlayPermission: Boolean,
@@ -294,11 +324,13 @@ private fun DashboardScreen(
     onOpenUsageSettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenNetworkSettings: () -> Unit,
     onConsumeAllowance: (Int) -> Unit
 ) {
     val scheduleEval = state.evaluateSchedule()
     val remaining = scheduleEval.remainingMinutes
     val effectivelyLocked = state.isEffectivelyLocked()
+    val privateDnsWarning = DnsDiagnostics.formatPrivateDnsWarning(privateDnsActive, privateDnsServerName)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -311,16 +343,47 @@ private fun DashboardScreen(
                 Text("Local VPN Focus Shield", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(if (vpnActive) "Active — filtering blocked domains on-device." else "Inactive — tap to grant VPN permission and activate.")
                 if (vpnActive) {
+                    val lastDomainLabel = if (lastBlockedDomain.isNotBlank()) {
+                        val friendly = PolicyBackupEngine.displayLabelForDomain(lastBlockedDomain)
+                        if (friendly != lastBlockedDomain) "$friendly ($lastBlockedDomain)" else lastBlockedDomain
+                    } else {
+                        ""
+                    }
                     Text(
-                        "DNS Queries: $blockedDnsCount blocked • $allowedDnsCount allowed",
+                        "DNS Queries: $blockedDnsCount blocked • $allowedDnsCount allowed" +
+                            if (upstreamFailureCount > 0) " • $upstreamFailureCount upstream error(s)" else "",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    Text(
+                        "Upstream DNS: ${DnsDiagnostics.formatUpstreamSummary(upstreamDnsServers, usingFallbackDnsOnly)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (lastDomainLabel.isNotBlank()) {
+                        Text(
+                            "Last blocked: $lastDomainLabel",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
-                Button(
-                    onClick = { onToggleVpn(!vpnActive) },
-                    enabled = !vpnActive || !effectivelyLocked
-                ) {
-                    Text(if (vpnActive) (if (effectivelyLocked) "Locked Active" else "Stop Shield") else "Activate Shield")
+                if (privateDnsWarning != null) {
+                    Text(
+                        privateDnsWarning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onToggleVpn(!vpnActive) },
+                        enabled = !vpnActive || !effectivelyLocked
+                    ) {
+                        Text(if (vpnActive) (if (effectivelyLocked) "Locked Active" else "Stop Shield") else "Activate Shield")
+                    }
+                    if (privateDnsWarning != null) {
+                        OutlinedButton(onClick = onOpenNetworkSettings) {
+                            Text("Network Settings")
+                        }
+                    }
                 }
             }
         }
@@ -332,7 +395,8 @@ private fun DashboardScreen(
                     style = MaterialTheme.typography.bodySmall
                 )
                 if (appMonitorActive) {
-                    val lastSuffix = if (lastBlockedPackage.isNotBlank()) " (last: $lastBlockedPackage)" else ""
+                    val lastLabel = AndroidEnforcementPolicy.displayLabelForPackage(lastBlockedPackage)
+                    val lastSuffix = if (lastLabel.isNotBlank()) " (last: $lastLabel)" else ""
                     Text("Blocked launches: $blockedAppLaunches$lastSuffix", style = MaterialTheme.typography.bodySmall)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -736,6 +800,8 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
     var domainError by remember { mutableStateOf<String?>(null) }
     var domainSearch by remember { mutableStateOf("") }
     var domainCategory by remember { mutableStateOf("all") }
+    var testInput by remember { mutableStateOf("") }
+    var testResult by remember { mutableStateOf<PolicyTestResult?>(null) }
     var newPkg by remember { mutableStateOf("") }
     var pkgError by remember { mutableStateOf<String?>(null) }
     var appSearch by remember { mutableStateOf("") }
@@ -763,6 +829,44 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Block Instagram Explore", modifier = Modifier.weight(1f))
                         Switch(checked = state.blockInstagramExplore, enabled = !effectivelyLocked || !state.blockInstagramExplore, onCheckedChange = { onUpdate(state.copy(blockInstagramExplore = it)) })
+                    }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Test Domain or URL", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Check how your active rules evaluate any website or YouTube/Instagram URL.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = testInput,
+                            onValueChange = { testInput = it },
+                            label = { Text("Domain or URL") },
+                            placeholder = { Text("e.g. youtube.com/shorts/abc") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        Button(onClick = {
+                            testResult = FocusPolicyEngine.testInput(testInput, state.toPolicyConfig())
+                        }) { Text("Test") }
+                    }
+                    testResult?.let { res ->
+                        val isBlocked = res.decision == FilterDecision.BLOCK
+                        val color = when {
+                            res.kind == "invalid" || res.kind == "empty" -> MaterialTheme.colorScheme.error
+                            isBlocked -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        Text(
+                            "${res.decision.name}: ${res.reason}",
+                            color = color,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
