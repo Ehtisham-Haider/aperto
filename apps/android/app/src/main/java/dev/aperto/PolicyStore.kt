@@ -27,6 +27,8 @@ data class AndroidAppState(
     val trustedPublicKeyHex: String = "",
     val usedNonces: Set<String> = emptySet(),
     val localOnlyPrivacy: Boolean = true,
+    val autoResumeOnBoot: Boolean = true,
+    val lastBootRecoveryStatus: String = "",
     val goals: List<AndroidGoal> = emptyList(),
     val tasks: List<AndroidTask> = emptyList()
 ) {
@@ -160,6 +162,8 @@ class PolicyStore(context: Context) {
             trustedPublicKeyHex = prefs.getString("trusted_pubkey_hex", "") ?: "",
             usedNonces = prefs.getStringSet("commitment_used_nonces", emptySet())?.toSet() ?: emptySet(),
             localOnlyPrivacy = prefs.getBoolean("local_only_privacy", true),
+            autoResumeOnBoot = prefs.getBoolean("auto_resume_on_boot", true),
+            lastBootRecoveryStatus = prefs.getString("last_boot_recovery_status", "") ?: "",
             goals = goals,
             tasks = tasks
         )
@@ -192,8 +196,14 @@ class PolicyStore(context: Context) {
             .putString("trusted_pubkey_hex", state.trustedPublicKeyHex)
             .putStringSet("commitment_used_nonces", state.usedNonces)
             .putBoolean("local_only_privacy", state.localOnlyPrivacy)
+            .putBoolean("auto_resume_on_boot", state.autoResumeOnBoot)
+            .putString("last_boot_recovery_status", state.lastBootRecoveryStatus)
             .putStringSet("goals", encodedGoals)
             .putStringSet("tasks", encodedTasks)
             .apply()
+    }
+
+    fun recordBootRecoveryStatus(status: String) {
+        prefs.edit().putString("last_boot_recovery_status", status.trim()).apply()
     }
 }
