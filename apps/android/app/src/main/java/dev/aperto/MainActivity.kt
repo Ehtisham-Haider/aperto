@@ -229,7 +229,22 @@ fun ApertoApp(store: PolicyStore) {
                 )
                 2 -> FiltersScreen(state, ::update)
                 3 -> CommitmentLockScreen(state, ::update)
-                4 -> SettingsScreen(state, ::update)
+                4 -> SettingsScreen(
+                    state = state,
+                    onUpdate = ::update,
+                    onShareBackup = { json ->
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_SUBJECT, "Aperto Android Policy Backup")
+                            putExtra(Intent.EXTRA_TEXT, json)
+                        }
+                        try {
+                            context.startActivity(Intent.createChooser(sendIntent, "Share Policy Backup"))
+                        } catch (_: Exception) {
+                            // Ignore if no share target is available.
+                        }
+                    }
+                )
             }
         }
     }
@@ -717,7 +732,9 @@ private fun GoalsScreen(
 @Composable
 private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
     var newDomain by remember { mutableStateOf("") }
+    var domainError by remember { mutableStateOf<String?>(null) }
     var newPkg by remember { mutableStateOf("") }
+    var pkgError by remember { mutableStateOf<String?>(null) }
     val effectivelyLocked = state.isEffectivelyLocked()
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -747,14 +764,32 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Blocked Websites (${state.blockedDomains.size})", fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = newDomain, onValueChange = { newDomain = it }, label = { Text("e.g. reddit.com") }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(
+                            value = newDomain,
+                            onValueChange = {
+                                newDomain = it
+                                domainError = null
+                            },
+                            label = { Text("e.g. reddit.com or URL") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            isError = domainError != null
+                        )
                         Button(onClick = {
-                            val d = newDomain.trim().lowercase()
-                            if (d.contains(".")) {
-                                onUpdate(state.copy(blockedDomains = state.blockedDomains + d))
+                            val normalized = PolicyBackupEngine.normalizeDomainRule(newDomain)
+                            if (normalized == null) {
+                                domainError = "Enter a valid domain (e.g. reddit.com)."
+                            } else if (normalized in state.blockedDomains) {
+                                domainError = "'$normalized' is already blocked."
+                            } else {
+                                onUpdate(state.copy(blockedDomains = state.blockedDomains + normalized))
                                 newDomain = ""
+                                domainError = null
                             }
                         }) { Text("Add") }
+                    }
+                    domainError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     state.blockedDomains.sorted().forEach { d ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -772,14 +807,32 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Blocked Apps (${state.blockedPackages.size})", fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = newPkg, onValueChange = { newPkg = it }, label = { Text("Package name") }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(
+                            value = newPkg,
+                            onValueChange = {
+                                newPkg = it
+                                pkgError = null
+                            },
+                            label = { Text("Package name") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            isError = pkgError != null
+                        )
                         Button(onClick = {
-                            val p = newPkg.trim()
-                            if (p.contains(".")) {
-                                onUpdate(state.copy(blockedPackages = state.blockedPackages + p))
+                            val normalized = PolicyBackupEngine.normalizePackageName(newPkg)
+                            if (normalized == null) {
+                                pkgError = "Enter a valid package (e.g. com.example.app)."
+                            } else if (normalized in state.blockedPackages) {
+                                pkgError = "'$normalized' is already blocked."
+                            } else {
+                                onUpdate(state.copy(blockedPackages = state.blockedPackages + normalized))
                                 newPkg = ""
+                                pkgError = null
                             }
                         }) { Text("Add") }
+                    }
+                    pkgError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     state.blockedPackages.sorted().forEach { pkg ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -917,8 +970,61 @@ private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppSt
 }
 
 @Composable
-private fun SettingsScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
+private fun SettingsScreen(
+    state: AndroidAppState,
+    onUpdate: (AndroidAppState) -> Unit,
+    onShareBackup: (String) -> Unit
+) {
+    val context = LocalContext.current
     val effectivelyLocked = state.isEffectivelyLocked()
+    var backupNotice by remember { mutableStateOf<String?>(null) }
+    var backupIsError by remember { mutableStateOf(false) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val json = PolicyBackupEngine.exportPolicyJson(state.toPolicySnapshot())
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(json.toByteArray(Charsets.UTF_8))
+            } ?: error("Unable to open output stream.")
+            backupIsError = false
+            backupNotice = "Exported policy backup JSON successfully."
+        } catch (e: Exception) {
+            backupIsError = true
+            backupNotice = "Export failed: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                stream.bufferedReader(Charsets.UTF_8).readText()
+            } ?: error("Unable to read selected file.")
+            val result = PolicyBackupEngine.importPolicyJson(
+                rawJson = raw,
+                current = state.toPolicySnapshot(),
+                isEffectivelyLocked = state.isEffectivelyLocked()
+            )
+            result.onSuccess { imported ->
+                onUpdate(state.withPolicySnapshot(imported.snapshot))
+                backupIsError = false
+                backupNotice = "Imported ${imported.importedDomains} domain(s), ${imported.importedPackages} app(s), " +
+                    "${imported.importedWindows} window(s), ${imported.importedGoals} goal(s), " +
+                    "${imported.importedTasks} task(s) from ${imported.sourceSchema}."
+            }.onFailure { err ->
+                backupIsError = true
+                backupNotice = err.message ?: "Import failed."
+            }
+        } catch (e: Exception) {
+            backupIsError = true
+            backupNotice = "Import failed: ${e.message ?: "unknown error"}"
+        }
+    }
     var windowName by remember { mutableStateOf("") }
     var windowMode by remember { mutableStateOf("study") }
     var windowStartHour by remember { mutableIntStateOf(9) }
@@ -943,6 +1049,41 @@ private fun SettingsScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -
                     Switch(checked = state.localOnlyPrivacy, onCheckedChange = { onUpdate(state.copy(localOnlyPrivacy = it)) })
                 }
                 Text("All policy checks, goals, and blocked domain rules remain strictly on this device.")
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Policy Backup & Restore (JSON)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Export or restore Android, desktop, or daemon policy JSON locally. Commitment Lock state is never cleared by import.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { exportBackupLauncher.launch("aperto-policy-backup.json") }) {
+                        Text("Export JSON")
+                    }
+                    OutlinedButton(onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
+                        Text("Import JSON")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val json = PolicyBackupEngine.exportPolicyJson(state.toPolicySnapshot())
+                        onShareBackup(json)
+                        backupIsError = false
+                        backupNotice = "Opened share sheet with policy backup JSON."
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Share Backup JSON")
+                }
+                backupNotice?.let { msg ->
+                    Text(
+                        msg,
+                        color = if (backupIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
         Card(modifier = Modifier.fillMaxWidth()) {

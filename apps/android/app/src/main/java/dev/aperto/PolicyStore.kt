@@ -73,6 +73,47 @@ data class AndroidAppState(
         )
 
     fun isEffectivelyLocked(): Boolean = CommitmentLockVerifier.isEffectivelyLocked(toCommitmentLockState())
+
+    fun toPolicySnapshot(): AndroidPolicySnapshot = AndroidPolicySnapshot(
+        enforcementEnabled = enforcementEnabled,
+        blockYouTubeShorts = blockYouTubeShorts,
+        blockInstagramReels = blockInstagramReels,
+        blockInstagramExplore = blockInstagramExplore,
+        blockedDomains = blockedDomains,
+        blockedPackages = blockedPackages,
+        scheduleMode = scheduleMode,
+        dailyAllowanceMinutes = dailyAllowanceMinutes,
+        usedAllowanceMinutes = usedAllowanceMinutes,
+        resetHour = resetHour,
+        resetMinute = resetMinute,
+        scheduleWindows = scheduleWindows,
+        goals = goals,
+        tasks = tasks,
+        localOnlyPrivacy = localOnlyPrivacy
+    )
+
+    /**
+     * Applies an imported policy snapshot while intentionally preserving all
+     * Commitment Lock metadata (`commitmentLocked`, `commitmentId`,
+     * `trustedPublicKeyHex`, `usedNonces`, `temporaryReleaseUntilIso`).
+     */
+    fun withPolicySnapshot(snapshot: AndroidPolicySnapshot): AndroidAppState = copy(
+        enforcementEnabled = snapshot.enforcementEnabled,
+        blockYouTubeShorts = snapshot.blockYouTubeShorts,
+        blockInstagramReels = snapshot.blockInstagramReels,
+        blockInstagramExplore = snapshot.blockInstagramExplore,
+        blockedDomains = snapshot.blockedDomains,
+        blockedPackages = snapshot.blockedPackages,
+        scheduleMode = snapshot.scheduleMode,
+        dailyAllowanceMinutes = snapshot.dailyAllowanceMinutes,
+        usedAllowanceMinutes = snapshot.usedAllowanceMinutes,
+        resetHour = snapshot.resetHour,
+        resetMinute = snapshot.resetMinute,
+        scheduleWindows = snapshot.scheduleWindows,
+        goals = snapshot.goals,
+        tasks = snapshot.tasks,
+        localOnlyPrivacy = snapshot.localOnlyPrivacy
+    )
 }
 
 /**
