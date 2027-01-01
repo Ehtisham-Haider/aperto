@@ -37,7 +37,7 @@ class AppBlockMonitorService : Service() {
     private var policyConfig: AndroidPolicyConfig = AndroidPolicyConfig()
 
     @Volatile
-    private var commitmentLocked: Boolean = false
+    private var commitmentLockState: CommitmentLockState = CommitmentLockState()
 
     private var lastObservedPackage: String? = null
     private var lastBlockActionMs: Long = 0L
@@ -129,8 +129,8 @@ class AppBlockMonitorService : Service() {
     private fun reloadStateFromStore() {
         val state = PolicyStore(this).load()
         policyConfig = state.toPolicyConfig()
-        commitmentLocked = state.commitmentLocked
-        if (commitmentLocked) {
+        commitmentLockState = state.toCommitmentLockState()
+        if (CommitmentLockVerifier.isEffectivelyLocked(commitmentLockState)) {
             clearSnoozes()
         }
     }
@@ -194,7 +194,11 @@ class AppBlockMonitorService : Service() {
         val foreground = latestPkg ?: lastObservedPackage ?: return
         lastObservedPackage = foreground
 
-        val snoozeUntil = if (commitmentLocked) 0L else (snoozedPackages[foreground] ?: 0L)
+        val effectivelyLocked = CommitmentLockVerifier.isEffectivelyLocked(commitmentLockState)
+        if (effectivelyLocked) {
+            clearSnoozes()
+        }
+        val snoozeUntil = if (effectivelyLocked) 0L else (snoozedPackages[foreground] ?: 0L)
         val shouldBlock = AndroidEnforcementPolicy.shouldTriggerAppBlock(
             foregroundPackage = foreground,
             selfPackage = packageName,
@@ -209,12 +213,13 @@ class AppBlockMonitorService : Service() {
         lastBlockedPackage = foreground
         blockedLaunchCounter.incrementAndGet()
 
+        val label = AndroidEnforcementPolicy.displayLabelForPackage(foreground)
         val overlayIntent = BlockedOverlayActivity.createIntent(
             context = this,
             blockedPackage = foreground,
-            reason = "Blocked app",
-            commitmentLocked = commitmentLocked,
-            allowSnooze = !commitmentLocked
+            reason = if (label != foreground) "Blocked app: $label" else "Blocked app",
+            commitmentLocked = effectivelyLocked,
+            allowSnooze = !effectivelyLocked
         )
 
         if (hasOverlayPermission(this)) {
@@ -236,6 +241,7 @@ class AppBlockMonitorService : Service() {
             overlayIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val label = AndroidEnforcementPolicy.displayLabelForPackage(blockedPkg)
         val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, ALERT_CHANNEL_ID)
         } else {
@@ -243,7 +249,7 @@ class AppBlockMonitorService : Service() {
             Notification.Builder(this)
         }
             .setContentTitle(getString(R.string.app_block_alert_title))
-            .setContentText("Paused $blockedPkg — tap to return to focus.")
+            .setContentText("Paused $label — tap to return to focus.")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(pending)
             .setAutoCancel(true)

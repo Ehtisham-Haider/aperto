@@ -21,7 +21,7 @@ class ApertoAccessibilityService : AccessibilityService() {
     private var cachedConfig: AndroidPolicyConfig = AndroidPolicyConfig()
 
     @Volatile
-    private var cachedLocked: Boolean = false
+    private var cachedLockState: CommitmentLockState = CommitmentLockState()
 
     private var lastConfigLoadMs: Long = 0L
     private var lastActionEpochMs: Long = 0L
@@ -88,13 +88,14 @@ class ApertoAccessibilityService : AccessibilityService() {
         blockedSurfaceCounter.incrementAndGet()
 
         performGlobalAction(GLOBAL_ACTION_BACK)
+        val effectivelyLocked = CommitmentLockVerifier.isEffectivelyLocked(cachedLockState)
         try {
             startActivity(
                 BlockedOverlayActivity.createIntent(
                     context = this,
                     blockedPackage = "",
                     reason = "${reason.label} paused",
-                    commitmentLocked = cachedLocked,
+                    commitmentLocked = effectivelyLocked,
                     allowSnooze = false
                 )
             )
@@ -108,7 +109,7 @@ class ApertoAccessibilityService : AccessibilityService() {
         lastConfigLoadMs = now
         val state = PolicyStore(this).load()
         cachedConfig = state.toPolicyConfig()
-        cachedLocked = state.commitmentLocked
+        cachedLockState = state.toCommitmentLockState()
     }
 
     private fun collectSignals(

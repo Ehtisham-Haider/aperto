@@ -19,12 +19,90 @@ enum class SurfaceBlockReason(val label: String) {
     INSTAGRAM_EXPLORE("Instagram Explore")
 }
 
+data class AndroidAppPreset(
+    val packageName: String,
+    val displayName: String,
+    val category: String,
+    val defaultDomain: String = ""
+)
+
 object AndroidEnforcementPolicy {
     const val YOUTUBE_PACKAGE = "com.google.android.youtube"
     const val INSTAGRAM_PACKAGE = "com.instagram.android"
     const val SYSTEM_UI_PACKAGE = "com.android.systemui"
     const val DEFAULT_ENFORCEMENT_COOLDOWN_MS = 1500L
     const val DEFAULT_SNOOZE_DURATION_MS = 5 * 60 * 1000L
+
+    val COMMON_DISTRACTING_APPS: List<AndroidAppPreset> = listOf(
+        AndroidAppPreset("com.zhiliaoapp.musically", "TikTok", "social", "tiktok.com"),
+        AndroidAppPreset("com.zhiliaoapp.musically.go", "TikTok Lite", "social", "tiktok.com"),
+        AndroidAppPreset("com.instagram.android", "Instagram", "social", "instagram.com"),
+        AndroidAppPreset("com.google.android.youtube", "YouTube", "video", "youtube.com"),
+        AndroidAppPreset("com.twitter.android", "X / Twitter", "social", "x.com"),
+        AndroidAppPreset("com.reddit.frontpage", "Reddit", "forum", "reddit.com"),
+        AndroidAppPreset("com.facebook.katana", "Facebook", "social", "facebook.com"),
+        AndroidAppPreset("com.snapchat.android", "Snapchat", "social", "snapchat.com"),
+        AndroidAppPreset("tv.twitch.android.app", "Twitch", "video", "twitch.tv"),
+        AndroidAppPreset("com.netflix.mediaclient", "Netflix", "video", "netflix.com"),
+        AndroidAppPreset("com.instagram.barcelona", "Threads", "social", "threads.net"),
+        AndroidAppPreset("com.discord", "Discord", "chat", "discord.com")
+    )
+
+    val APP_PRESET_CATEGORIES: List<String> = listOf("all", "social", "video", "forum", "chat")
+
+    private val PACKAGE_NAME_REGEX = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$")
+
+    fun findAppPreset(packageName: String?): AndroidAppPreset? {
+        val clean = packageName?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return null
+        return COMMON_DISTRACTING_APPS.firstOrNull { it.packageName.lowercase() == clean }
+    }
+
+    fun displayLabelForPackage(packageName: String?): String {
+        val clean = packageName?.trim().orEmpty()
+        if (clean.isEmpty()) return ""
+        return findAppPreset(clean)?.displayName ?: clean
+    }
+
+    fun filterAppPresets(query: String, category: String = "all"): List<AndroidAppPreset> {
+        val q = query.trim().lowercase()
+        val cat = category.trim().lowercase().ifEmpty { "all" }
+        return COMMON_DISTRACTING_APPS.filter { preset ->
+            val categoryMatch = cat == "all" || preset.category.lowercase() == cat
+            val domain = preset.defaultDomain.lowercase()
+            val domainMatch = if (q.contains(".")) {
+                domain == q || domain.startsWith(q) || domain.endsWith(".$q")
+            } else {
+                domain.contains(q)
+            }
+            val queryMatch = q.isEmpty() ||
+                preset.displayName.lowercase().contains(q) ||
+                preset.packageName.lowercase().contains(q) ||
+                domainMatch
+            categoryMatch && queryMatch
+        }
+    }
+
+    fun toggleBlockedPackage(
+        current: Set<String>,
+        packageName: String,
+        effectivelyLocked: Boolean
+    ): Result<Set<String>> {
+        val clean = packageName.trim().lowercase()
+        if (!PACKAGE_NAME_REGEX.matches(clean)) {
+            return Result.failure(IllegalArgumentException("Enter a valid package (e.g. com.example.app)."))
+        }
+        val normalizedCurrent = current.map { it.trim().lowercase() }.toSet()
+        return if (clean in normalizedCurrent) {
+            if (effectivelyLocked) {
+                Result.failure(IllegalStateException("Commitment Lock is active: blocked apps cannot be removed."))
+            } else {
+                Result.success(normalizedCurrent - clean)
+            }
+        } else {
+            Result.success(normalizedCurrent + clean)
+        }
+    }
 
     private val YOUTUBE_SHORTS_VIEW_IDS = listOf(
         "reel_recycler",
