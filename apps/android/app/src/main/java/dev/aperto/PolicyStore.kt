@@ -4,12 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import java.time.LocalDateTime
 
-data class AndroidGoal(
-    val id: String,
-    val title: String,
-    val completed: Boolean = false
-)
-
 data class AndroidAppState(
     val onboardingComplete: Boolean = false,
     val enforcementEnabled: Boolean = true,
@@ -33,7 +27,8 @@ data class AndroidAppState(
     val trustedPublicKeyHex: String = "",
     val usedNonces: Set<String> = emptySet(),
     val localOnlyPrivacy: Boolean = true,
-    val goals: List<AndroidGoal> = emptyList()
+    val goals: List<AndroidGoal> = emptyList(),
+    val tasks: List<AndroidTask> = emptyList()
 ) {
     fun toPolicyConfig(): AndroidPolicyConfig = AndroidPolicyConfig(
         enabled = enforcementEnabled,
@@ -89,15 +84,12 @@ class PolicyStore(context: Context) {
         context.getSharedPreferences("aperto_policy_v1", Context.MODE_PRIVATE)
 
     fun load(): AndroidAppState {
-        val rawGoals = prefs.getStringSet("goals", emptySet()).orEmpty()
-        val goals = rawGoals.mapNotNull { entry ->
-            val parts = entry.split("|", limit = 3)
-            if (parts.size == 3) {
-                AndroidGoal(id = parts[0], completed = parts[1] == "1", title = parts[2])
-            } else {
-                null
-            }
-        }.sortedBy { it.id }
+        val goals = GoalsEngine.deserializeGoals(
+            prefs.getStringSet("goals", emptySet()).orEmpty()
+        )
+        val tasks = GoalsEngine.deserializeTasks(
+            prefs.getStringSet("tasks", emptySet()).orEmpty()
+        )
 
         val defaultDomains = setOf("tiktok.com", "twitch.tv", "netflix.com", "facebook.com")
         val defaultPackages = setOf("com.zhiliaoapp.musically", "tv.twitch.android.app")
@@ -127,15 +119,14 @@ class PolicyStore(context: Context) {
             trustedPublicKeyHex = prefs.getString("trusted_pubkey_hex", "") ?: "",
             usedNonces = prefs.getStringSet("commitment_used_nonces", emptySet())?.toSet() ?: emptySet(),
             localOnlyPrivacy = prefs.getBoolean("local_only_privacy", true),
-            goals = goals
+            goals = goals,
+            tasks = tasks
         )
     }
 
     fun save(state: AndroidAppState) {
-        val encodedGoals = state.goals.map { g ->
-            val flag = if (g.completed) "1" else "0"
-            "${g.id}|$flag|${g.title.replace("|", " ")}"
-        }.toSet()
+        val encodedGoals = GoalsEngine.serializeGoals(state.goals)
+        val encodedTasks = GoalsEngine.serializeTasks(state.tasks)
 
         prefs.edit()
             .putBoolean("onboarding_complete", state.onboardingComplete)
@@ -161,6 +152,7 @@ class PolicyStore(context: Context) {
             .putStringSet("commitment_used_nonces", state.usedNonces)
             .putBoolean("local_only_privacy", state.localOnlyPrivacy)
             .putStringSet("goals", encodedGoals)
+            .putStringSet("tasks", encodedTasks)
             .apply()
     }
 }

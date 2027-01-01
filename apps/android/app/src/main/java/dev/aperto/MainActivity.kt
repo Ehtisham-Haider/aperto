@@ -211,7 +211,22 @@ fun ApertoApp(store: PolicyStore) {
                         }
                     }
                 )
-                1 -> GoalsScreen(state) { goals -> update(state.copy(goals = goals)) }
+                1 -> GoalsScreen(
+                    state = state,
+                    onUpdate = ::update,
+                    onShareReview = { markdown ->
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Aperto Progress Review")
+                            putExtra(Intent.EXTRA_TEXT, markdown)
+                        }
+                        try {
+                            context.startActivity(Intent.createChooser(sendIntent, "Share Progress Review"))
+                        } catch (_: Exception) {
+                            // Ignore if no share target is available.
+                        }
+                    }
+                )
                 2 -> FiltersScreen(state, ::update)
                 3 -> CommitmentLockScreen(state, ::update)
                 4 -> SettingsScreen(state, ::update)
@@ -380,7 +395,8 @@ private fun DashboardScreen(
                 Text("Blocked domains: ${state.blockedDomains.size}")
                 Text("Blocked apps: ${state.blockedPackages.size}")
                 Text("Schedule windows: ${state.scheduleWindows.count { it.enabled }} active / ${state.scheduleWindows.size} total")
-                Text("Goals tracked: ${state.goals.size}")
+                val progress = GoalsEngine.buildProgressSummary(state.goals, state.tasks)
+                Text("Goals: ${progress.completedGoals}/${progress.totalGoals} • Milestones: ${progress.completedMilestones}/${progress.totalMilestones} • Tasks: ${progress.completedTasks}/${progress.totalTasks}")
                 Text(
                     "Commitment Lock: " + when {
                         effectivelyLocked -> "ACTIVE (${state.commitmentName})"
@@ -395,45 +411,301 @@ private fun DashboardScreen(
 }
 
 @Composable
-private fun GoalsScreen(state: AndroidAppState, onSaveGoals: (List<AndroidGoal>) -> Unit) {
-    var input by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                label = { Text("New goal") },
-                modifier = Modifier.weight(1f),
-                singleLine = true
-            )
-            Button(onClick = {
-                val trimmed = input.trim()
-                if (trimmed.isNotEmpty()) {
-                    onSaveGoals(state.goals + AndroidGoal(id = UUID.randomUUID().toString(), title = trimmed))
-                    input = ""
+private fun GoalsScreen(
+    state: AndroidAppState,
+    onUpdate: (AndroidAppState) -> Unit,
+    onShareReview: (String) -> Unit
+) {
+    var goalInput by remember { mutableStateOf("") }
+    var goalCategory by remember { mutableStateOf("focus") }
+    var expandedGoalId by remember { mutableStateOf<String?>(null) }
+    var milestoneInput by remember { mutableStateOf("") }
+    var taskInput by remember { mutableStateOf("") }
+    var taskCadence by remember { mutableStateOf("daily") }
+    var taskGoalId by remember { mutableStateOf("") }
+    var cadenceFilter by remember { mutableStateOf("all") }
+
+    val summary = GoalsEngine.buildProgressSummary(state.goals, state.tasks)
+    val categories = listOf("focus", "study", "work", "health", "creative", "personal")
+    val cadences = listOf("daily", "weekly", "monthly", "once")
+    val filteredTasks = GoalsEngine.tasksForCadence(state.tasks, cadenceFilter)
+    val goalTitleById = state.goals.associate { it.id to it.title }
+    val scheduleEval = state.evaluateSchedule()
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Progress Overview", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Goals: ${summary.completedGoals}/${summary.totalGoals} • " +
+                            "Milestones: ${summary.completedMilestones}/${summary.totalMilestones} • " +
+                            "Tasks: ${summary.completedTasks}/${summary.totalTasks}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Daily ${summary.dailyTasksCompleted}/${summary.dailyTasksTotal} • " +
+                            "Weekly ${summary.weeklyTasksCompleted}/${summary.weeklyTasksTotal} • " +
+                            "Monthly ${summary.monthlyTasksCompleted}/${summary.monthlyTasksTotal} • " +
+                            "Once ${summary.onceTasksCompleted}/${summary.onceTasksTotal}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val markdown = GoalsEngine.formatProgressReviewMarkdown(
+                                goals = state.goals,
+                                tasks = state.tasks,
+                                allowanceRemainingMinutes = scheduleEval.remainingMinutes,
+                                dailyLimitMinutes = scheduleEval.allowance.dailyLimitMinutes,
+                                effectivelyLocked = state.isEffectivelyLocked(),
+                                lockName = state.commitmentName
+                            )
+                            onShareReview(markdown)
+                        }
+                    ) { Text("Share Progress Review (.md)") }
                 }
-            }) { Text("Add") }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Add Goal", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = goalInput,
+                            onValueChange = { goalInput = it },
+                            label = { Text("New goal") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        Button(onClick = {
+                            val trimmed = goalInput.trim()
+                            if (trimmed.isNotEmpty()) {
+                                val nextGoal = AndroidGoal(
+                                    id = "g-${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                                    title = trimmed,
+                                    category = goalCategory
+                                )
+                                onUpdate(state.copy(goals = state.goals + nextGoal))
+                                goalInput = ""
+                            }
+                        }) { Text("Add") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        categories.take(3).forEach { cat ->
+                            FilterChip(
+                                selected = goalCategory == cat,
+                                onClick = { goalCategory = cat },
+                                label = { Text(cat.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        categories.drop(3).forEach { cat ->
+                            FilterChip(
+                                selected = goalCategory == cat,
+                                onClick = { goalCategory = cat },
+                                label = { Text(cat.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                }
+            }
         }
         if (state.goals.isEmpty()) {
-            Text("No goals yet. Add your first focus goal above.")
+            item { Text("No goals yet. Add your first focus goal above.") }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.goals, key = { it.id }) { goal ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.padding(12.dp).fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+            items(state.goals, key = { "goal-${it.id}" }) { goal ->
+                val (mDone, mTotal) = GoalsEngine.milestoneProgress(goal)
+                val linkedCount = GoalsEngine.tasksForGoal(state.tasks, goal.id).size
+                val isExpanded = expandedGoalId == goal.id
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = goal.completed,
                                 onCheckedChange = { checked ->
-                                    onSaveGoals(state.goals.map { if (it.id == goal.id) it.copy(completed = checked) else it })
+                                    onUpdate(
+                                        state.copy(
+                                            goals = state.goals.map { if (it.id == goal.id) it.copy(completed = checked) else it }
+                                        )
+                                    )
                                 }
                             )
-                            Text(goal.title, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { onSaveGoals(state.goals.filterNot { it.id == goal.id }) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete")
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(goal.title, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "${GoalsEngine.normalizeCategory(goal.category).replaceFirstChar { it.uppercase() }} • $mDone/$mTotal milestones • $linkedCount task(s)",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
+                            TextButton(onClick = {
+                                expandedGoalId = if (isExpanded) null else goal.id
+                                milestoneInput = ""
+                            }) {
+                                Text(if (isExpanded) "Hide" else "Milestones")
+                            }
+                            IconButton(onClick = {
+                                val (nextGoals, nextTasks) = GoalsEngine.deleteGoalAndUnlinkTasks(state.goals, state.tasks, goal.id)
+                                if (taskGoalId == goal.id) taskGoalId = ""
+                                if (expandedGoalId == goal.id) expandedGoalId = null
+                                onUpdate(state.copy(goals = nextGoals, tasks = nextTasks))
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete goal")
+                            }
+                        }
+                        if (isExpanded) {
+                            HorizontalDivider()
+                            goal.milestones.forEach { milestone ->
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = milestone.completed,
+                                        onCheckedChange = { checked ->
+                                            onUpdate(
+                                                state.copy(
+                                                    goals = GoalsEngine.toggleMilestone(state.goals, goal.id, milestone.id, checked)
+                                                )
+                                            )
+                                        }
+                                    )
+                                    Text(milestone.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    IconButton(onClick = {
+                                        onUpdate(
+                                            state.copy(
+                                                goals = GoalsEngine.removeMilestone(state.goals, goal.id, milestone.id)
+                                            )
+                                        )
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete milestone")
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = milestoneInput,
+                                    onValueChange = { milestoneInput = it },
+                                    label = { Text("Add milestone") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true
+                                )
+                                Button(onClick = {
+                                    val trimmed = milestoneInput.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        val mId = "m-${UUID.randomUUID().toString().replace("-", "").take(10)}"
+                                        onUpdate(
+                                            state.copy(
+                                                goals = GoalsEngine.addMilestone(state.goals, goal.id, mId, trimmed)
+                                            )
+                                        )
+                                        milestoneInput = ""
+                                    }
+                                }) { Text("Add") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            HorizontalDivider()
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Tasks (${state.tasks.size})", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = taskInput,
+                            onValueChange = { taskInput = it },
+                            label = { Text("New task") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        Button(onClick = {
+                            val trimmed = taskInput.trim()
+                            if (trimmed.isNotEmpty()) {
+                                val nextTask = AndroidTask(
+                                    id = "t-${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                                    title = trimmed,
+                                    cadence = taskCadence,
+                                    goalId = taskGoalId
+                                )
+                                onUpdate(state.copy(tasks = state.tasks + nextTask))
+                                taskInput = ""
+                            }
+                        }) { Text("Add") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        cadences.forEach { c ->
+                            FilterChip(
+                                selected = taskCadence == c,
+                                onClick = { taskCadence = c },
+                                label = { Text(c.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                    if (state.goals.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Goal:", style = MaterialTheme.typography.bodySmall)
+                            FilterChip(
+                                selected = taskGoalId.isEmpty(),
+                                onClick = { taskGoalId = "" },
+                                label = { Text("None") }
+                            )
+                            state.goals.take(2).forEach { g ->
+                                FilterChip(
+                                    selected = taskGoalId == g.id,
+                                    onClick = { taskGoalId = g.id },
+                                    label = { Text(g.title.take(12)) }
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        (listOf("all") + cadences).forEach { f ->
+                            FilterChip(
+                                selected = cadenceFilter == f,
+                                onClick = { cadenceFilter = f },
+                                label = { Text(f.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (filteredTasks.isEmpty()) {
+            item { Text("No tasks in this cadence view yet.", style = MaterialTheme.typography.bodySmall) }
+        } else {
+            items(filteredTasks, key = { "task-${it.id}" }) { task ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = task.completed,
+                            onCheckedChange = { checked ->
+                                onUpdate(
+                                    state.copy(
+                                        tasks = state.tasks.map { if (it.id == task.id) it.copy(completed = checked) else it }
+                                    )
+                                )
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(task.title)
+                            val linkedLabel = goalTitleById[task.goalId]?.let { " • $it" } ?: ""
+                            Text(
+                                "${GoalsEngine.normalizeCadence(task.cadence).replaceFirstChar { it.uppercase() }}$linkedLabel",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        IconButton(onClick = {
+                            onUpdate(state.copy(tasks = state.tasks.filterNot { it.id == task.id }))
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete task")
                         }
                     }
                 }
