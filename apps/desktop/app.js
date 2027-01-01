@@ -1,13 +1,62 @@
 const STORAGE_KEY = 'aperto_desktop_state_v1';
-const DAEMON_BASE = 'http://127.0.0.1:47321/api/v1';
+const DEFAULT_DAEMON_URL = 'http://127.0.0.1:47321';
+const DAEMON_BASE = `${DEFAULT_DAEMON_URL}/api/v1`;
+
+function normalizeDaemonUrl(raw) {
+  const input = String(raw ?? '').trim();
+  if (!input) {
+    return { ok: false, error: 'Daemon URL cannot be empty.' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(input);
+  } catch {
+    return { ok: false, error: 'Enter a valid URL such as http://127.0.0.1:47321.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Only http:// and https:// loopback URLs are allowed.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Daemon URL must not include credentials.' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+    return { ok: false, error: 'Daemon URL must use a loopback host (127.0.0.1, localhost, or [::1]).' };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, error: 'Daemon URL must not include query parameters or fragments.' };
+  }
+  const cleanedPath = parsed.pathname.replace(/\/+$/, '').replace(/\/api\/v1$/i, '');
+  if (cleanedPath !== '') {
+    return { ok: false, error: 'Daemon URL must not include a custom path (only optional /api/v1).' };
+  }
+  return { ok: true, url: parsed.origin };
+}
+
+function getDaemonBaseUrl() {
+  const raw = typeof state === 'object' && state ? state.daemonUrl : DEFAULT_DAEMON_URL;
+  const check = normalizeDaemonUrl(raw || DEFAULT_DAEMON_URL);
+  return check.ok ? check.url : DEFAULT_DAEMON_URL;
+}
+
+function getDaemonApiBase() {
+  return `${getDaemonBaseUrl()}/api/v1`;
+}
 
 let daemonStatus = {
   connected: false,
+  service: null,
   os: null,
   arch: null,
   version: null,
+  enforcementEnabled: null,
+  commitmentLocked: null,
   autoEnforceIntervalSecs: null,
   hostsFilePath: null,
+  configPath: null,
+  lastHealthLatencyMs: null,
+  lastCheckedAt: null,
+  lastHealthError: null,
   lastScan: null,
   hostsPreview: null,
   analytics: null,
@@ -23,6 +72,7 @@ let analyticsRangeDays = 7;
 let analyticsNotice = null;
 let goalsNotice = null;
 let allowanceNotice = null;
+let healthNotice = null;
 let mediaScanHistory = [];
 let mediaFilterExt = 'all';
 let mediaFilterQuery = '';
@@ -41,7 +91,8 @@ async function daemonFetch(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1500);
   try {
-    const res = await fetch(`${DAEMON_BASE}${path}`, {
+    const apiBase = getDaemonApiBase();
+    const res = await fetch(`${apiBase}${path}`, {
       ...options,
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
@@ -172,16 +223,26 @@ function hydrateStateFromDaemon(cfg, lockedFlag) {
 }
 
 async function probeDaemon() {
+  const startedAt = Date.now();
   const health = await daemonFetch('/health');
+  const latencyMs = Math.max(0, Date.now() - startedAt);
+  const checkedAt = new Date().toISOString();
   if (health.ok && health.data?.ok) {
     daemonStatus = {
       ...daemonStatus,
       connected: true,
-      os: health.data.os,
-      arch: health.data.arch,
-      version: health.data.version,
+      service: health.data.service ?? 'aperto-daemon',
+      os: health.data.os ?? null,
+      arch: health.data.arch ?? null,
+      version: health.data.version ?? null,
+      enforcementEnabled: typeof health.data.enforcementEnabled === 'boolean' ? health.data.enforcementEnabled : null,
+      commitmentLocked: typeof health.data.commitmentLocked === 'boolean' ? health.data.commitmentLocked : null,
       autoEnforceIntervalSecs: health.data.autoEnforceIntervalSecs ?? null,
-      hostsFilePath: health.data.hostsFilePath,
+      hostsFilePath: health.data.hostsFilePath ?? null,
+      configPath: health.data.configPath ?? null,
+      lastHealthLatencyMs: latencyMs,
+      lastCheckedAt: checkedAt,
+      lastHealthError: null,
     };
     const cfg = await daemonFetch('/config');
     if (cfg.ok && cfg.data) {
@@ -193,7 +254,32 @@ async function probeDaemon() {
       daemonStatus.analytics = analytics.data;
     }
   } else {
-    daemonStatus.connected = false;
+    daemonStatus = {
+      ...daemonStatus,
+      connected: false,
+      lastHealthLatencyMs: latencyMs,
+      lastCheckedAt: checkedAt,
+      lastHealthError: health.data?.error || health.error || (health.status ? `HTTP ${health.status}` : 'Unable to reach local daemon.'),
+    };
+  }
+  render();
+  return daemonStatus.connected;
+}
+
+async function checkDaemonHealth() {
+  const connected = await probeDaemon();
+  if (connected) {
+    const versionText = daemonStatus.version ? ` v${daemonStatus.version}` : '';
+    const platformText = daemonStatus.os && daemonStatus.arch ? ` (${daemonStatus.os}/${daemonStatus.arch})` : '';
+    healthNotice = {
+      isError: false,
+      text: `Daemon healthy${versionText}${platformText} — ${daemonStatus.lastHealthLatencyMs}ms.`,
+    };
+  } else {
+    healthNotice = {
+      isError: true,
+      text: `Health check failed at ${getDaemonBaseUrl()}: ${daemonStatus.lastHealthError || 'offline'}.`,
+    };
   }
   render();
 }
@@ -649,6 +735,7 @@ function buildDaemonPayloadFromImport(parsed) {
 
 const DEFAULT_STATE = {
   view: 'dashboard',
+  daemonUrl: DEFAULT_DAEMON_URL,
   streakDays: 0,
   allowance: { usedMinutes: 0, limitMinutes: 120, resetTime: '04:00' },
   goals: [],
@@ -689,6 +776,8 @@ function loadState() {
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw);
     const merged = { ...structuredClone(DEFAULT_STATE), ...parsed };
+    const daemonCheck = normalizeDaemonUrl(parsed.daemonUrl || DEFAULT_DAEMON_URL);
+    merged.daemonUrl = daemonCheck.ok ? daemonCheck.url : DEFAULT_DAEMON_URL;
     if (!Array.isArray(parsed.appRules)) {
       merged.appRules = parseLegacyBlockedApps(parsed.blockedApps);
     } else {
@@ -1828,6 +1917,26 @@ function renderCommitment() {
 }
 
 function renderPrivacy() {
+  const currentDaemonUrl = getDaemonBaseUrl();
+  const checkedLabel = daemonStatus.lastCheckedAt
+    ? escapeHtml(daemonStatus.lastCheckedAt.slice(0, 19).replace('T', ' ') + ' UTC')
+    : 'Not checked yet';
+  const latencyLabel = Number.isFinite(Number(daemonStatus.lastHealthLatencyMs))
+    ? `${escapeHtml(daemonStatus.lastHealthLatencyMs)} ms`
+    : '—';
+  const enforcementBadge =
+    daemonStatus.enforcementEnabled === null
+      ? '<span class="pill pill-amber">Unknown</span>'
+      : daemonStatus.enforcementEnabled
+        ? '<span class="pill pill-teal">Enabled</span>'
+        : '<span class="pill pill-amber">Paused</span>';
+  const lockBadge =
+    daemonStatus.commitmentLocked === null
+      ? '<span class="pill pill-amber">Unknown</span>'
+      : daemonStatus.commitmentLocked
+        ? '<span class="pill pill-danger">Locked</span>'
+        : '<span class="pill pill-teal">Unlocked</span>';
+
   return `
     <div class="topbar"><div><h1>Devices &amp; Privacy</h1><p>Local-first by default. No browsing history leaves this device.</p></div></div>
     <div class="card">
@@ -1835,6 +1944,29 @@ function renderPrivacy() {
       <div class="row"><span>Native OS Enforcement Daemon</span><span class="pill ${daemonStatus.connected ? 'pill-teal' : 'pill-amber'}">${daemonStatus.connected ? `Connected (${escapeHtml(daemonStatus.os)}/${escapeHtml(daemonStatus.arch)} v${escapeHtml(daemonStatus.version)})` : 'Offline — Run aperto-daemon serve'}</span></div>
       <div class="row"><span>Cloud Sync</span><span class="pill pill-amber">Optional (Planned)</span></div>
       <div class="row"><span>External AI Classification</span><span class="pill pill-danger">Disabled by Default</span></div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <h2>Daemon Connection &amp; Health Diagnostics</h2>
+      <p style="font-size:13px;color:#475569;margin-top:0;">Configure the loopback-only <code>aperto-daemon</code> endpoint (<code>127.0.0.1</code>, <code>localhost</code>, or <code>[::1]</code>) and inspect live health metadata.</p>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+        <input id="daemonUrlInput" type="text" value="${escapeHtml(currentDaemonUrl)}" placeholder="http://127.0.0.1:47321" style="flex:1;min-width:220px;" />
+        <button class="btn btn-teal" id="saveDaemonUrlBtn">Save Endpoint</button>
+        <button class="btn" id="checkDaemonHealthBtn">Test Health</button>
+        <button class="btn" id="resetDaemonUrlBtn">Reset Default</button>
+      </div>
+      ${healthNotice ? `<p id="daemonHealthStatus" style="font-size:12px;margin:8px 0 0;color:${healthNotice.isError ? '#DC2626' : '#0D9488'};">${escapeHtml(healthNotice.text)}</p>` : '<p id="daemonHealthStatus" style="font-size:12px;margin:8px 0 0;color:#64748B;"></p>'}
+      <div style="margin-top:12px;">
+        <div class="row"><span>Endpoint</span><code style="font-size:12px;">${escapeHtml(currentDaemonUrl)}</code></div>
+        <div class="row"><span>Service &amp; Version</span><span>${daemonStatus.connected ? `${escapeHtml(daemonStatus.service ?? 'aperto-daemon')} v${escapeHtml(daemonStatus.version ?? '—')} (${escapeHtml(daemonStatus.os ?? '—')}/${escapeHtml(daemonStatus.arch ?? '—')})` : '—'}</span></div>
+        <div class="row"><span>Enforcement State</span>${enforcementBadge}</div>
+        <div class="row"><span>Commitment Lock</span>${lockBadge}</div>
+        <div class="row"><span>Auto-Enforce Interval</span><span>${Number.isFinite(Number(daemonStatus.autoEnforceIntervalSecs)) ? `${escapeHtml(daemonStatus.autoEnforceIntervalSecs)}s` : '—'}</span></div>
+        <div class="row"><span>Last Health Latency</span><span>${latencyLabel}</span></div>
+        <div class="row"><span>Last Checked</span><span>${checkedLabel}</span></div>
+        <div class="row"><span>Hosts File Path</span><code style="font-size:12px;word-break:break-all;">${daemonStatus.hostsFilePath ? escapeHtml(daemonStatus.hostsFilePath) : '—'}</code></div>
+        <div class="row"><span>Config File Path</span><code style="font-size:12px;word-break:break-all;">${daemonStatus.configPath ? escapeHtml(daemonStatus.configPath) : '—'}</code></div>
+      </div>
+      ${daemonStatus.lastHealthError && !daemonStatus.connected ? `<p style="font-size:12px;color:#DC2626;margin:8px 0 0;">Last error: ${escapeHtml(daemonStatus.lastHealthError)}</p>` : ''}
     </div>
     <div class="card" style="margin-top:16px;">
       <h2>Local Policy Backup</h2>
@@ -2351,6 +2483,26 @@ function bindEvents() {
     state.commitment.auditLog.unshift(`${stamp} — Release request logged for ${state.commitment.trustedContact || 'trusted contact'} (requires Ed25519 signed token via daemon)`);
     saveLocalOnly();
     render();
+  });
+  document.getElementById('saveDaemonUrlBtn')?.addEventListener('click', async () => {
+    const input = document.getElementById('daemonUrlInput');
+    const check = normalizeDaemonUrl(input?.value ?? '');
+    if (!check.ok) {
+      healthNotice = { isError: true, text: check.error };
+      render();
+      return;
+    }
+    state.daemonUrl = check.url;
+    saveLocalOnly();
+    await checkDaemonHealth();
+  });
+  document.getElementById('checkDaemonHealthBtn')?.addEventListener('click', async () => {
+    await checkDaemonHealth();
+  });
+  document.getElementById('resetDaemonUrlBtn')?.addEventListener('click', async () => {
+    state.daemonUrl = DEFAULT_DAEMON_URL;
+    saveLocalOnly();
+    await checkDaemonHealth();
   });
   document.getElementById('exportConfigBtn')?.addEventListener('click', async () => {
     const status = document.getElementById('backupStatus');

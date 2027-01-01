@@ -51,6 +51,7 @@ function createMockDaemonServer(initialConfig) {
         commitmentLocked: locked,
         autoEnforceIntervalSecs: 30,
         hostsFilePath: '/etc/hosts',
+        configPath: '/etc/aperto/config.json',
       });
     }
 
@@ -472,6 +473,23 @@ test('desktop loopback integration: /config, /commitment/activate, 403 rollback,
     assert.equal(vm.runInContext('allowanceNotice.isError', sandbox), false);
     assert.match(vm.runInContext('allowanceNotice.text', sandbox), /while offline/);
     assert.match(vm.runInContext('renderSchedule()', sandbox), /Exhausted/);
+
+    // 14. Health diagnostics capture full daemon metadata and latency on custom loopback endpoint
+    await vm.runInContext('checkDaemonHealth()', sandbox);
+    assert.equal(vm.runInContext('daemonStatus.connected', sandbox), true);
+    assert.equal(vm.runInContext('daemonStatus.service', sandbox), 'aperto-daemon');
+    assert.equal(vm.runInContext('daemonStatus.enforcementEnabled', sandbox), true);
+    assert.equal(vm.runInContext('daemonStatus.commitmentLocked', sandbox), false);
+    assert.equal(vm.runInContext('daemonStatus.autoEnforceIntervalSecs', sandbox), 30);
+    assert.equal(vm.runInContext('daemonStatus.hostsFilePath', sandbox), '/etc/hosts');
+    assert.equal(vm.runInContext('daemonStatus.configPath', sandbox), '/etc/aperto/config.json');
+    assert.equal(typeof vm.runInContext('daemonStatus.lastHealthLatencyMs', sandbox), 'number');
+    assert.equal(vm.runInContext('healthNotice.isError', sandbox), false);
+    assert.match(vm.runInContext('healthNotice.text', sandbox), /Daemon healthy v0\.9\.0/);
+    const privacyHtml = vm.runInContext('renderPrivacy()', sandbox);
+    assert.match(privacyHtml, /\/etc\/aperto\/config\.json/);
+    assert.match(privacyHtml, /\/etc\/hosts/);
+    assert.match(privacyHtml, /30s/);
   } finally {
     await daemon.close();
   }

@@ -211,7 +211,10 @@ test('background.js syncs policy & schedule over loopback HTTP, reports blocked 
     );
     assert.equal(incRes.ok, true);
     assert.equal(incRes.count, 1);
-    await new Promise((r) => setTimeout(r, 100));
+    const deadline = Date.now() + 2000;
+    while (daemon.events.length < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     assert.equal(daemon.events.length, 1);
     assert.deepEqual(daemon.events[0], { platform: 'youtube', domain: 'www.youtube.com' });
 
