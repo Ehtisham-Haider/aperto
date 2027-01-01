@@ -19,7 +19,7 @@
 ## Phase 4 — Android
 - Kotlin + Jetpack Compose client (implemented; `app-debug.apk` built in CI)
 - Local `VpnService` DNS filter (implemented with `DnsPacketFilter` + TUN loop + unit tests; physical device validation pending)
-- `UsageStatsManager` app monitor + `BlockedOverlayActivity`, optional YouTube/Instagram `AccessibilityService`, pure-Kotlin Ed25519 Commitment Lock release-token verifier, & `ScheduleEngine` (daily allowance rollover, overnight schedule windows, CRUD UI, `isEffectivelyLocked()` parity) (implemented with unit tests; physical device validation pending)
+- `UsageStatsManager` app monitor + `BlockedOverlayActivity`, optional YouTube/Instagram `AccessibilityService`, pure-Kotlin Ed25519 Commitment Lock release-token verifier, `ScheduleEngine` (daily allowance rollover, overnight schedule windows, CRUD UI, `isEffectivelyLocked()` parity), & `GoalsEngine` (categories, milestones, cadenced tasks, legacy migration, Markdown progress review share) (implemented with unit tests; physical device validation pending)
 
 ## Phase 5 — Linux & macOS
 - Linux: `/etc/hosts` + systemd helper + Wayland/X11 window monitor
