@@ -170,4 +170,63 @@ class GoalsEngineTest {
         assertTrue(md.contains("[x] 7-day streak"))
         assertTrue(md.contains("Deep work block [daily] -> Build focus habit"))
     }
+
+    @Test
+    fun markdownReviewIncludesLocalAnalyticsWhenProvided() {
+        val weekly = AnalyticsSummary(
+            rangeDays = 7,
+            totalBlocked = 14,
+            dnsBlocked = 6,
+            appBlocked = 3,
+            surfaceBlocked = 5,
+            dailyAverage = 2.0,
+            peakDate = "2027-01-05",
+            peakCount = 6,
+            series = emptyList(),
+            breakdown = listOf(
+                BreakdownEntry(
+                    key = "dns|tiktok.com",
+                    rawTarget = "tiktok.com",
+                    label = "TikTok",
+                    category = BlockCategory.DNS,
+                    count = 6,
+                    sharePercent = 43
+                )
+            )
+        )
+        val monthly = weekly.copy(
+            rangeDays = 30,
+            totalBlocked = 45,
+            dnsBlocked = 20,
+            appBlocked = 10,
+            surfaceBlocked = 15,
+            dailyAverage = 1.5,
+            peakDate = "2026-12-20",
+            peakCount = 9
+        )
+        val md = GoalsEngine.formatProgressReviewMarkdown(
+            goals = emptyList(),
+            tasks = emptyList(),
+            allowanceRemainingMinutes = 60,
+            dailyLimitMinutes = 60,
+            effectivelyLocked = false,
+            weeklyAnalytics = weekly,
+            monthlyAnalytics = monthly
+        )
+        assertTrue(md.contains("## Focus Analytics (Local)"))
+        assertTrue(md.contains("Last 7 days: 14 blocks (DNS 6, App 3, Surface 5) • avg 2.0/day"))
+        assertTrue(md.contains("Peak day: 2027-01-05 (6 blocks)"))
+        assertTrue(md.contains("Last 30 days: 45 blocks (DNS 20, App 10, Surface 15) • avg 1.5/day"))
+        assertTrue(md.contains("TikTok [Website (DNS)]: 6 (43%)"))
+
+        val emptyMd = GoalsEngine.formatProgressReviewMarkdown(
+            goals = emptyList(),
+            tasks = emptyList(),
+            allowanceRemainingMinutes = 60,
+            dailyLimitMinutes = 60,
+            effectivelyLocked = false,
+            weeklyAnalytics = weekly.copy(totalBlocked = 0, breakdown = emptyList(), peakDate = null, peakCount = 0)
+        )
+        assertTrue(emptyMd.contains("Top blocked targets: none recorded yet."))
+    }
 }

@@ -281,6 +281,7 @@ fun ApertoApp(store: PolicyStore) {
                 )
                 1 -> GoalsScreen(
                     state = state,
+                    analyticsSnapshot = analyticsSnapshot,
                     onUpdate = ::update,
                     onShareReview = { markdown ->
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -770,6 +771,7 @@ private fun LocalAnalyticsCard(
 @Composable
 private fun GoalsScreen(
     state: AndroidAppState,
+    analyticsSnapshot: AnalyticsSnapshot,
     onUpdate: (AndroidAppState) -> Unit,
     onShareReview: (String) -> Unit
 ) {
@@ -788,6 +790,27 @@ private fun GoalsScreen(
     val filteredTasks = GoalsEngine.tasksForCadence(state.tasks, cadenceFilter)
     val goalTitleById = state.goals.associate { it.id to it.title }
     val scheduleEval = state.evaluateSchedule()
+    val resolveAnalyticsLabel: (BlockCategory?, String) -> String = { cat, raw ->
+        when (cat) {
+            BlockCategory.DNS -> PolicyBackupEngine.displayLabelForDomain(raw)
+            BlockCategory.APP -> AndroidEnforcementPolicy.displayLabelForPackage(raw)
+            else -> raw
+        }
+    }
+    val weeklyAnalytics = remember(analyticsSnapshot) {
+        AnalyticsEngine.buildSummary(
+            snapshot = analyticsSnapshot,
+            rangeDays = 7,
+            labelResolver = resolveAnalyticsLabel
+        )
+    }
+    val monthlyAnalytics = remember(analyticsSnapshot) {
+        AnalyticsEngine.buildSummary(
+            snapshot = analyticsSnapshot,
+            rangeDays = 30,
+            labelResolver = resolveAnalyticsLabel
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -810,6 +833,10 @@ private fun GoalsScreen(
                             "Once ${summary.onceTasksCompleted}/${summary.onceTasksTotal}",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    Text(
+                        "Local Blocks — 7d: ${weeklyAnalytics.totalBlocked} • 30d: ${monthlyAnalytics.totalBlocked}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     OutlinedButton(
                         onClick = {
                             val markdown = GoalsEngine.formatProgressReviewMarkdown(
@@ -818,7 +845,9 @@ private fun GoalsScreen(
                                 allowanceRemainingMinutes = scheduleEval.remainingMinutes,
                                 dailyLimitMinutes = scheduleEval.allowance.dailyLimitMinutes,
                                 effectivelyLocked = state.isEffectivelyLocked(),
-                                lockName = state.commitmentName
+                                lockName = state.commitmentName,
+                                weeklyAnalytics = weeklyAnalytics,
+                                monthlyAnalytics = monthlyAnalytics
                             )
                             onShareReview(markdown)
                         }
@@ -1647,6 +1676,9 @@ private fun SettingsScreen(
     var windowEndHour by remember { mutableIntStateOf(17) }
     var windowAllDay by remember { mutableStateOf(false) }
     var windowDays by remember { mutableStateOf(setOf(1, 2, 3, 4, 5)) }
+    var editingWindowId by remember { mutableStateOf<String?>(null) }
+    var scheduleNotice by remember { mutableStateOf<String?>(null) }
+    var scheduleNoticeIsError by remember { mutableStateOf(false) }
     val dayLabels = listOf(1 to "M", 2 to "T", 3 to "W", 4 to "T", 5 to "F", 6 to "S", 7 to "S")
 
     Column(
@@ -1768,8 +1800,15 @@ private fun SettingsScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("study", "work", "recreation").forEach { mode ->
+                        val editingOriginal = state.scheduleWindows.firstOrNull { it.id == editingWindowId }
+                        val blocksDowngrade = effectivelyLocked &&
+                            editingOriginal != null &&
+                            editingOriginal.enabled &&
+                            ScheduleEngine.normalizeMode(editingOriginal.mode) != "recreation" &&
+                            mode == "recreation"
                         FilterChip(
                             selected = windowMode == mode,
+                            enabled = !blocksDowngrade,
                             onClick = { windowMode = mode },
                             label = { Text(mode.replaceFirstChar { it.uppercase() }) }
                         )
@@ -1807,25 +1846,82 @@ private fun SettingsScreen(
                         )
                     }
                 }
-                Button(
-                    onClick = {
-                        val newWindow = AndroidScheduleWindow(
-                            id = "win-${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                            name = windowName.trim().ifEmpty { "${windowMode.replaceFirstChar { it.uppercase() }} Window" },
-                            mode = windowMode,
-                            daysOfWeek = windowDays,
-                            startHour = windowStartHour,
-                            startMinute = 0,
-                            endHour = windowEndHour,
-                            endMinute = 0,
-                            allDay = windowAllDay,
-                            enabled = true
-                        )
-                        onUpdate(state.copy(scheduleWindows = state.scheduleWindows + newWindow))
-                        windowName = ""
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Add Schedule Window") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val activeEditId = editingWindowId
+                            if (activeEditId != null) {
+                                val existing = state.scheduleWindows.firstOrNull { it.id == activeEditId }
+                                if (existing == null) {
+                                    editingWindowId = null
+                                    scheduleNoticeIsError = true
+                                    scheduleNotice = "Selected schedule window no longer exists."
+                                } else {
+                                    val candidate = existing.copy(
+                                        name = windowName,
+                                        mode = windowMode,
+                                        daysOfWeek = windowDays,
+                                        startHour = windowStartHour,
+                                        startMinute = existing.startMinute,
+                                        endHour = windowEndHour,
+                                        endMinute = existing.endMinute,
+                                        allDay = windowAllDay
+                                    )
+                                    val result = ScheduleEngine.applyWindowEdit(
+                                        windows = state.scheduleWindows,
+                                        updated = candidate,
+                                        commitmentLocked = effectivelyLocked,
+                                        allowance = state.toAllowanceState()
+                                    )
+                                    result.onSuccess { updatedList ->
+                                        onUpdate(state.copy(scheduleWindows = updatedList))
+                                        editingWindowId = null
+                                        windowName = ""
+                                        scheduleNoticeIsError = false
+                                        scheduleNotice = "Updated schedule window."
+                                    }.onFailure { err ->
+                                        scheduleNoticeIsError = true
+                                        scheduleNotice = err.message ?: "Unable to update schedule window."
+                                    }
+                                }
+                            } else {
+                                val newWindow = AndroidScheduleWindow(
+                                    id = "win-${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                                    name = windowName.trim().ifEmpty { "${windowMode.replaceFirstChar { it.uppercase() }} Window" },
+                                    mode = windowMode,
+                                    daysOfWeek = windowDays,
+                                    startHour = windowStartHour,
+                                    startMinute = 0,
+                                    endHour = windowEndHour,
+                                    endMinute = 0,
+                                    allDay = windowAllDay,
+                                    enabled = true
+                                )
+                                onUpdate(state.copy(scheduleWindows = state.scheduleWindows + newWindow))
+                                windowName = ""
+                                scheduleNoticeIsError = false
+                                scheduleNotice = "Added schedule window."
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (editingWindowId != null) "Save Window Changes" else "Add Schedule Window") }
+                    if (editingWindowId != null) {
+                        OutlinedButton(
+                            onClick = {
+                                editingWindowId = null
+                                windowName = ""
+                                scheduleNotice = null
+                            }
+                        ) { Text("Cancel") }
+                    }
+                }
+                scheduleNotice?.let { msg ->
+                    Text(
+                        msg,
+                        color = if (scheduleNoticeIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
 
                 if (state.scheduleWindows.isNotEmpty()) {
                     HorizontalDivider()
@@ -1845,6 +1941,20 @@ private fun SettingsScreen(
                                 Text("${w.name} (${w.mode.uppercase()})", fontWeight = FontWeight.Medium)
                                 Text("$daysText • $timeText", style = MaterialTheme.typography.bodySmall)
                             }
+                            IconButton(
+                                onClick = {
+                                    editingWindowId = w.id
+                                    windowName = w.name
+                                    windowMode = ScheduleEngine.normalizeMode(w.mode)
+                                    windowStartHour = w.startHour
+                                    windowEndHour = w.endHour
+                                    windowAllDay = w.allDay
+                                    windowDays = w.daysOfWeek.ifEmpty { setOf(1, 2, 3, 4, 5) }
+                                    scheduleNotice = null
+                                }
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit window")
+                            }
                             Switch(
                                 checked = w.enabled,
                                 enabled = !isLockedFocus,
@@ -1856,6 +1966,10 @@ private fun SettingsScreen(
                             if (!isLockedFocus) {
                                 IconButton(
                                     onClick = {
+                                        if (editingWindowId == w.id) {
+                                            editingWindowId = null
+                                            windowName = ""
+                                        }
                                         onUpdate(state.copy(scheduleWindows = state.scheduleWindows.filterNot { it.id == w.id }))
                                     }
                                 ) {
