@@ -362,6 +362,13 @@ private fun DashboardScreen(
     val scheduleEval = state.evaluateSchedule()
     val remaining = scheduleEval.remainingMinutes
     val effectivelyLocked = state.isEffectivelyLocked()
+    val enforcementDecision = ScheduleEngine.resolveEffectiveEnforcement(
+        configEnabled = state.enforcementEnabled,
+        windows = state.scheduleWindows,
+        fallbackMode = state.scheduleMode,
+        allowance = state.toAllowanceState(),
+        commitmentLocked = effectivelyLocked
+    )
     val privateDnsWarning = DnsDiagnostics.formatPrivateDnsWarning(privateDnsActive, privateDnsServerName)
     Column(
         modifier = Modifier
@@ -521,6 +528,15 @@ private fun DashboardScreen(
                 Text(
                     "Schedule Mode: ${scheduleEval.activeMode.uppercase()}",
                     fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    ScheduleEngine.formatEnforcementSummary(enforcementDecision),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (enforcementDecision.shouldEnforce) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
                 val activeWindow = scheduleEval.activeWindow
                 Text(

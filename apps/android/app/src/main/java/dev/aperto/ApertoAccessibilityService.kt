@@ -20,6 +20,9 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class ApertoAccessibilityService : AccessibilityService() {
     @Volatile
+    private var cachedAppState: AndroidAppState = AndroidAppState()
+
+    @Volatile
     private var cachedConfig: AndroidPolicyConfig = AndroidPolicyConfig()
 
     @Volatile
@@ -34,6 +37,14 @@ class ApertoAccessibilityService : AccessibilityService() {
 
         @Volatile
         var isConnected: Boolean = false
+            private set
+
+        @Volatile
+        var isScheduleEnforcing: Boolean = true
+            private set
+
+        @Volatile
+        var lastEnforcementReason: String = ""
             private set
 
         @Volatile
@@ -107,7 +118,17 @@ class ApertoAccessibilityService : AccessibilityService() {
         lastInspectedPackage = pkg
         lastEventEpochMs = now
         refreshPolicyIfNeeded(now, force = false)
-        if (!cachedConfig.enabled) return
+        val effectivelyLocked = CommitmentLockVerifier.isEffectivelyLocked(cachedLockState)
+        val enforcement = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = cachedAppState.enforcementEnabled,
+            windows = cachedAppState.scheduleWindows,
+            fallbackMode = cachedAppState.scheduleMode,
+            allowance = cachedAppState.toAllowanceState(),
+            commitmentLocked = effectivelyLocked
+        )
+        isScheduleEnforcing = enforcement.shouldEnforce
+        lastEnforcementReason = enforcement.reason
+        if (!enforcement.shouldEnforce) return
         if (!AndroidEnforcementPolicy.hasCooldownElapsed(lastActionEpochMs, now)) return
 
         val root = rootInActiveWindow ?: return
@@ -145,13 +166,12 @@ class ApertoAccessibilityService : AccessibilityService() {
         }
 
         performGlobalAction(GLOBAL_ACTION_BACK)
-        val effectivelyLocked = CommitmentLockVerifier.isEffectivelyLocked(cachedLockState)
         try {
             startActivity(
                 BlockedOverlayActivity.createIntent(
                     context = this,
                     blockedPackage = "",
-                    reason = "${reason.label} paused",
+                    reason = "${reason.label} paused (${enforcement.reason})",
                     commitmentLocked = effectivelyLocked,
                     allowSnooze = false
                 )
@@ -165,6 +185,7 @@ class ApertoAccessibilityService : AccessibilityService() {
         if (!force && (now - lastConfigLoadMs) < CONFIG_REFRESH_MS) return
         lastConfigLoadMs = now
         val state = PolicyStore(this).load()
+        cachedAppState = state
         cachedConfig = state.toPolicyConfig()
         cachedLockState = state.toCommitmentLockState()
     }

@@ -42,6 +42,12 @@ class ApertoVpnService : VpnService() {
     @Volatile
     private var policyConfig: AndroidPolicyConfig = AndroidPolicyConfig()
 
+    @Volatile
+    private var cachedAppState: AndroidAppState = AndroidAppState()
+
+    @Volatile
+    private var lastConfigLoadMs: Long = 0L
+
     companion object {
         const val ACTION_START = "dev.aperto.VPN_START"
         const val ACTION_STOP = "dev.aperto.VPN_STOP"
@@ -51,9 +57,18 @@ class ApertoVpnService : VpnService() {
         private const val TUN_MTU = 1500
         private const val MAX_PACKET_BYTES = 32767
         private const val UPSTREAM_TIMEOUT_MS = 2500
+        private const val CONFIG_REFRESH_MS = 2000L
 
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isScheduleEnforcing: Boolean = true
+            private set
+
+        @Volatile
+        var lastEnforcementReason: String = ""
             private set
 
         private val blockedCounter = AtomicLong(0)
@@ -133,7 +148,7 @@ class ApertoVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START
-        policyConfig = PolicyStore(this).load().toPolicyConfig()
+        refreshPolicyIfNeeded(System.currentTimeMillis(), force = true)
 
         when (action) {
             ACTION_STOP -> {
@@ -201,6 +216,28 @@ class ApertoVpnService : VpnService() {
         return true
     }
 
+    private fun refreshPolicyIfNeeded(nowMs: Long, force: Boolean): EffectiveEnforcementDecision {
+        val state = if (force || (nowMs - lastConfigLoadMs) >= CONFIG_REFRESH_MS) {
+            lastConfigLoadMs = nowMs
+            val loaded = PolicyStore(this).load()
+            cachedAppState = loaded
+            policyConfig = loaded.toPolicyConfig()
+            loaded
+        } else {
+            cachedAppState
+        }
+        val decision = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = state.enforcementEnabled,
+            windows = state.scheduleWindows,
+            fallbackMode = state.scheduleMode,
+            allowance = state.toAllowanceState(),
+            commitmentLocked = state.isEffectivelyLocked()
+        )
+        isScheduleEnforcing = decision.shouldEnforce
+        lastEnforcementReason = decision.reason
+        return decision
+    }
+
     private fun runDnsPacketLoop(input: FileInputStream, executor: ExecutorService) {
         val buffer = ByteArray(MAX_PACKET_BYTES)
         while (loopActive) {
@@ -215,7 +252,9 @@ class ApertoVpnService : VpnService() {
 
             val query = DnsPacketFilter.parseIpv4UdpDnsQuery(buffer, readLen) ?: continue
             val currentPacket = buffer.copyOf(readLen)
-            val blocked = FocusPolicyEngine.evaluateDomain(query.qname, policyConfig) == FilterDecision.BLOCK
+            val enforcement = refreshPolicyIfNeeded(System.currentTimeMillis(), force = false)
+            val blocked = enforcement.shouldEnforce &&
+                FocusPolicyEngine.evaluateDomain(query.qname, policyConfig) == FilterDecision.BLOCK
 
             if (blocked) {
                 blockedCounter.incrementAndGet()
@@ -334,6 +373,8 @@ class ApertoVpnService : VpnService() {
     }
 
     fun shouldBlockDomain(hostname: String): Boolean {
+        val enforcement = refreshPolicyIfNeeded(System.currentTimeMillis(), force = false)
+        if (!enforcement.shouldEnforce) return false
         return FocusPolicyEngine.evaluateDomain(hostname, policyConfig) == FilterDecision.BLOCK
     }
 

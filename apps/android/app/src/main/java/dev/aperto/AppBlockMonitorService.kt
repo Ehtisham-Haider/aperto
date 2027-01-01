@@ -34,11 +34,15 @@ class AppBlockMonitorService : Service() {
     private var loopActive: Boolean = false
 
     @Volatile
+    private var cachedAppState: AndroidAppState = AndroidAppState()
+
+    @Volatile
     private var policyConfig: AndroidPolicyConfig = AndroidPolicyConfig()
 
     @Volatile
     private var commitmentLockState: CommitmentLockState = CommitmentLockState()
 
+    private var lastConfigLoadMs: Long = 0L
     private var lastObservedPackage: String? = null
     private var lastBlockActionMs: Long = 0L
 
@@ -52,10 +56,19 @@ class AppBlockMonitorService : Service() {
         private const val NOTIFICATION_ID = 1002
         private const val ALERT_NOTIFICATION_ID = 1003
         private const val POLL_INTERVAL_MS = 1000L
+        private const val CONFIG_REFRESH_MS = 2000L
         private const val EVENT_LOOKBACK_MS = 10_000L
 
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isScheduleEnforcing: Boolean = true
+            private set
+
+        @Volatile
+        var lastEnforcementReason: String = ""
             private set
 
         @Volatile
@@ -127,12 +140,22 @@ class AppBlockMonitorService : Service() {
     }
 
     private fun reloadStateFromStore() {
+        refreshStateIfNeeded(System.currentTimeMillis(), force = true)
+    }
+
+    private fun refreshStateIfNeeded(nowMs: Long, force: Boolean): AndroidAppState {
+        if (!force && (nowMs - lastConfigLoadMs) < CONFIG_REFRESH_MS) {
+            return cachedAppState
+        }
+        lastConfigLoadMs = nowMs
         val state = PolicyStore(this).load()
+        cachedAppState = state
         policyConfig = state.toPolicyConfig()
         commitmentLockState = state.toCommitmentLockState()
         if (CommitmentLockVerifier.isEffectivelyLocked(commitmentLockState)) {
             clearSnoozes()
         }
+        return state
     }
 
     private fun startMonitorLoop() {
@@ -194,10 +217,22 @@ class AppBlockMonitorService : Service() {
         val foreground = latestPkg ?: lastObservedPackage ?: return
         lastObservedPackage = foreground
 
+        val state = refreshStateIfNeeded(now, force = false)
         val effectivelyLocked = CommitmentLockVerifier.isEffectivelyLocked(commitmentLockState)
         if (effectivelyLocked) {
             clearSnoozes()
         }
+        val enforcement = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = state.enforcementEnabled,
+            windows = state.scheduleWindows,
+            fallbackMode = state.scheduleMode,
+            allowance = state.toAllowanceState(),
+            commitmentLocked = effectivelyLocked
+        )
+        isScheduleEnforcing = enforcement.shouldEnforce
+        lastEnforcementReason = enforcement.reason
+        if (!enforcement.shouldEnforce) return
+
         val snoozeUntil = if (effectivelyLocked) 0L else (snoozedPackages[foreground] ?: 0L)
         val shouldBlock = AndroidEnforcementPolicy.shouldTriggerAppBlock(
             foregroundPackage = foreground,
@@ -214,10 +249,15 @@ class AppBlockMonitorService : Service() {
         blockedLaunchCounter.incrementAndGet()
 
         val label = AndroidEnforcementPolicy.displayLabelForPackage(foreground)
+        val reasonText = if (label != foreground) {
+            "Blocked app: $label (${enforcement.reason})"
+        } else {
+            "Blocked app (${enforcement.reason})"
+        }
         val overlayIntent = BlockedOverlayActivity.createIntent(
             context = this,
             blockedPackage = foreground,
-            reason = if (label != foreground) "Blocked app: $label" else "Blocked app",
+            reason = reasonText,
             commitmentLocked = effectivelyLocked,
             allowSnooze = !effectivelyLocked
         )
