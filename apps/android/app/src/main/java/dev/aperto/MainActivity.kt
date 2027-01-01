@@ -83,6 +83,7 @@ fun ApertoApp(store: PolicyStore) {
     var lastMatchedSignalKind by remember { mutableStateOf(ApertoAccessibilityService.lastMatchedSignalKind) }
     var lastInspectedPackage by remember { mutableStateOf(ApertoAccessibilityService.lastInspectedPackage) }
     var lastAccessibilityEventEpochMs by remember { mutableLongStateOf(ApertoAccessibilityService.lastEventEpochMs) }
+    var analyticsSnapshot by remember { mutableStateOf(store.loadAnalytics()) }
     var tab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(tab) {
@@ -90,6 +91,7 @@ fun ApertoApp(store: PolicyStore) {
         while (true) {
             if (tick % 5 == 0) {
                 ApertoVpnService.inspectNetworkDnsStatus(context)
+                analyticsSnapshot = store.loadAnalytics()
             }
             tick++
             vpnActive = ApertoVpnService.isRunning
@@ -258,6 +260,23 @@ fun ApertoApp(store: PolicyStore) {
                         result.onSuccess { eval ->
                             update(state.withAllowanceState(eval.allowance))
                         }
+                    },
+                    analyticsSnapshot = analyticsSnapshot,
+                    onExportAnalyticsCsv = { csv ->
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/csv"
+                            putExtra(Intent.EXTRA_SUBJECT, "Aperto Android Focus Analytics")
+                            putExtra(Intent.EXTRA_TEXT, csv)
+                        }
+                        try {
+                            context.startActivity(Intent.createChooser(sendIntent, "Export Focus Analytics CSV"))
+                        } catch (_: Exception) {
+                            // Ignore if no share target is available.
+                        }
+                    },
+                    onClearAnalytics = {
+                        store.clearAnalytics()
+                        analyticsSnapshot = AnalyticsSnapshot()
                     }
                 )
                 1 -> GoalsScreen(
@@ -357,7 +376,10 @@ private fun DashboardScreen(
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNetworkSettings: () -> Unit,
-    onConsumeAllowance: (Int) -> Unit
+    onConsumeAllowance: (Int) -> Unit,
+    analyticsSnapshot: AnalyticsSnapshot,
+    onExportAnalyticsCsv: (String) -> Unit,
+    onClearAnalytics: () -> Unit
 ) {
     val scheduleEval = state.evaluateSchedule()
     val remaining = scheduleEval.remainingMinutes
@@ -580,6 +602,166 @@ private fun DashboardScreen(
                         else -> "Flexible Mode"
                     }
                 )
+            }
+        }
+        LocalAnalyticsCard(
+            snapshot = analyticsSnapshot,
+            onExportCsv = onExportAnalyticsCsv,
+            onClear = onClearAnalytics
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LocalAnalyticsCard(
+    snapshot: AnalyticsSnapshot,
+    onExportCsv: (String) -> Unit,
+    onClear: () -> Unit
+) {
+    var selectedRange by remember { mutableIntStateOf(AnalyticsEngine.DEFAULT_RANGE_DAYS) }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    val summary = remember(snapshot, selectedRange) {
+        AnalyticsEngine.buildSummary(
+            snapshot = snapshot,
+            rangeDays = selectedRange,
+            labelResolver = { category, raw ->
+                when (category) {
+                    BlockCategory.DNS -> PolicyBackupEngine.displayLabelForDomain(raw)
+                    BlockCategory.APP -> AndroidEnforcementPolicy.displayLabelForPackage(raw)
+                    BlockCategory.SURFACE -> raw.replaceFirstChar { it.uppercase() }
+                    null -> raw
+                }
+            }
+        )
+    }
+    val hasAnyHistory = snapshot.daily.isNotEmpty() || snapshot.targetCounts.isNotEmpty()
+    val maxBarValue = (summary.series.maxOfOrNull { it.total } ?: 0L).coerceAtLeast(1L)
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear local analytics?") },
+            text = { Text("This deletes saved daily block counts and top rule totals on this device. Your rules and Commitment Lock are unaffected.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    onClear()
+                }) {
+                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Local Focus Analytics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Stored only on this device. Tracks aggregated block counts without saving URLs or screen text.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(7, 14, 30).forEach { days ->
+                    FilterChip(
+                        selected = selectedRange == days,
+                        onClick = { selectedRange = days },
+                        label = { Text("${days}d") }
+                    )
+                }
+            }
+            if (!hasAnyHistory) {
+                Text(
+                    "No blocks recorded yet. Once the VPN shield, app monitor, or optional accessibility filter blocks a distraction, daily trends will appear here.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                val avgText = String.format(java.util.Locale.US, "%.1f", summary.dailyAverage)
+                val peakText = if (summary.peakCount > 0L && summary.peakDate != null) {
+                    "${summary.peakCount} (${summary.peakDate})"
+                } else {
+                    "0"
+                }
+                Text(
+                    "Blocked (${selectedRange}d): ${summary.totalBlocked} • Avg: $avgText/day • Peak: $peakText",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    "Breakdown: ${summary.dnsBlocked} DNS • ${summary.appBlocked} Apps • ${summary.surfaceBlocked} Surfaces",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(64.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    summary.series.forEach { point ->
+                        val fraction = (point.total.toFloat() / maxBarValue.toFloat()).coerceIn(0f, 1f)
+                        val barColor = if (point.total > 0L) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            Surface(
+                                color = barColor,
+                                shape = MaterialTheme.shapes.extraSmall,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(if (point.total > 0L) fraction.coerceAtLeast(0.12f) else 0.08f)
+                            ) {}
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(summary.series.firstOrNull()?.label.orEmpty(), style = MaterialTheme.typography.labelSmall)
+                    Text(summary.series.lastOrNull()?.label.orEmpty(), style = MaterialTheme.typography.labelSmall)
+                }
+                if (summary.breakdown.isNotEmpty()) {
+                    Text("Top Blocked Rules", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    summary.breakdown.take(5).forEach { entry ->
+                        val catTag = when (entry.category) {
+                            BlockCategory.DNS -> "DNS"
+                            BlockCategory.APP -> "App"
+                            BlockCategory.SURFACE -> "Surface"
+                            null -> "Rule"
+                        }
+                        Text(
+                            "• ${entry.label} ($catTag): ${entry.count} (${entry.sharePercent}%)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onExportCsv(AnalyticsEngine.buildCsv(snapshot, rangeDays = selectedRange)) },
+                    enabled = hasAnyHistory
+                ) {
+                    Text("Export CSV")
+                }
+                OutlinedButton(
+                    onClick = { confirmClear = true },
+                    enabled = hasAnyHistory
+                ) {
+                    Text("Clear History")
+                }
             }
         }
     }

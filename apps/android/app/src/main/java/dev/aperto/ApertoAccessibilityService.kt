@@ -164,6 +164,11 @@ class ApertoAccessibilityService : AccessibilityService() {
             SurfaceBlockReason.INSTAGRAM_EXPLORE -> instagramExploreCounter.incrementAndGet()
             SurfaceBlockReason.NONE -> Unit
         }
+        try {
+            PolicyStore(this).recordBlockEvent(BlockCategory.SURFACE, reason.label)
+        } catch (_: Exception) {
+            // Best-effort local analytics persistence must never disrupt surface blocking.
+        }
 
         performGlobalAction(GLOBAL_ACTION_BACK)
         try {

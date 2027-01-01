@@ -2,6 +2,7 @@ package dev.aperto
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 data class AndroidAppState(
@@ -123,8 +124,15 @@ data class AndroidAppState(
  * Never transmits user browsing history or configuration off-device.
  */
 class PolicyStore(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         context.getSharedPreferences("aperto_policy_v1", Context.MODE_PRIVATE)
+    private val analyticsPrefs: SharedPreferences =
+        appContext.getSharedPreferences("aperto_analytics_v1", Context.MODE_PRIVATE)
+
+    companion object {
+        private val analyticsLock = Any()
+    }
 
     fun load(): AndroidAppState {
         val goals = GoalsEngine.deserializeGoals(
@@ -205,5 +213,44 @@ class PolicyStore(context: Context) {
 
     fun recordBootRecoveryStatus(status: String) {
         prefs.edit().putString("last_boot_recovery_status", status.trim()).apply()
+    }
+
+    fun loadAnalytics(): AnalyticsSnapshot = synchronized(analyticsLock) {
+        val daily = AnalyticsEngine.deserializeDaily(
+            analyticsPrefs.getStringSet("daily_buckets", emptySet()).orEmpty()
+        )
+        val targets = AnalyticsEngine.deserializeTargets(
+            analyticsPrefs.getStringSet("target_counts", emptySet()).orEmpty()
+        )
+        AnalyticsSnapshot(daily = daily, targetCounts = targets)
+    }
+
+    fun recordBlockEvent(
+        category: BlockCategory,
+        target: String,
+        date: LocalDate = LocalDate.now()
+    ) {
+        synchronized(analyticsLock) {
+            val current = loadAnalytics()
+            val updated = AnalyticsEngine.recordBlock(
+                snapshot = current,
+                category = category,
+                target = target,
+                date = date
+            )
+            analyticsPrefs.edit()
+                .putStringSet("daily_buckets", AnalyticsEngine.serializeDaily(updated.daily))
+                .putStringSet("target_counts", AnalyticsEngine.serializeTargets(updated.targetCounts))
+                .apply()
+        }
+    }
+
+    fun clearAnalytics() {
+        synchronized(analyticsLock) {
+            analyticsPrefs.edit()
+                .remove("daily_buckets")
+                .remove("target_counts")
+                .apply()
+        }
     }
 }

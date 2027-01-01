@@ -247,6 +247,11 @@ class AppBlockMonitorService : Service() {
         lastBlockActionMs = now
         lastBlockedPackage = foreground
         blockedLaunchCounter.incrementAndGet()
+        try {
+            PolicyStore(this).recordBlockEvent(BlockCategory.APP, foreground)
+        } catch (_: Exception) {
+            // Best-effort local analytics persistence must never disrupt app blocking.
+        }
 
         val label = AndroidEnforcementPolicy.displayLabelForPackage(foreground)
         val reasonText = if (label != foreground) {

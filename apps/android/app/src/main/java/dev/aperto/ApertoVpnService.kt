@@ -259,6 +259,11 @@ class ApertoVpnService : VpnService() {
             if (blocked) {
                 blockedCounter.incrementAndGet()
                 lastBlockedDomain = query.qname
+                try {
+                    PolicyStore(this).recordBlockEvent(BlockCategory.DNS, query.qname)
+                } catch (_: Exception) {
+                    // Best-effort local analytics persistence must never disrupt DNS sinkholing.
+                }
                 val sinkhole = DnsPacketFilter.buildBlockedDnsResponse(query, currentPacket, useZeroIp = true)
                 writeTunPacket(sinkhole)
             } else {
