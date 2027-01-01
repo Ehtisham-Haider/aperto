@@ -69,10 +69,16 @@ object AndroidEnforcementPolicy {
         val cat = category.trim().lowercase().ifEmpty { "all" }
         return COMMON_DISTRACTING_APPS.filter { preset ->
             val categoryMatch = cat == "all" || preset.category.lowercase() == cat
+            val domain = preset.defaultDomain.lowercase()
+            val domainMatch = if (q.contains(".")) {
+                domain == q || domain.startsWith(q) || domain.endsWith(".$q")
+            } else {
+                domain.contains(q)
+            }
             val queryMatch = q.isEmpty() ||
                 preset.displayName.lowercase().contains(q) ||
                 preset.packageName.lowercase().contains(q) ||
-                preset.defaultDomain.lowercase().contains(q)
+                domainMatch
             categoryMatch && queryMatch
         }
     }
