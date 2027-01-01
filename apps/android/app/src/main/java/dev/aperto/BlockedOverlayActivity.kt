@@ -8,6 +8,10 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,11 +70,35 @@ class BlockedOverlayActivity : ComponentActivity() {
 
     private fun renderOverlay(currentIntent: Intent) {
         val blockedPackage = currentIntent.getStringExtra(EXTRA_BLOCKED_PACKAGE).orEmpty()
+        val displayLabel = AndroidEnforcementPolicy.displayLabelForPackage(blockedPackage)
         val reason = currentIntent.getStringExtra(EXTRA_REASON).orEmpty().ifBlank { "Focus Rule Active" }
-        val locked = currentIntent.getBooleanExtra(EXTRA_COMMITMENT_LOCKED, false)
-        val allowSnooze = currentIntent.getBooleanExtra(EXTRA_ALLOW_SNOOZE, false) && !locked && blockedPackage.isNotBlank()
+        val store = PolicyStore(this)
+        val appState = store.load()
+        val locked = currentIntent.getBooleanExtra(EXTRA_COMMITMENT_LOCKED, false) || appState.isEffectivelyLocked()
+        val scheduleEval = appState.evaluateSchedule()
+        val resetLabel = ScheduleEngine.formatTime(
+            scheduleEval.allowance.resetHour,
+            scheduleEval.allowance.resetMinute
+        )
+        val requestedSnoozeMinutes = 5
+        val snoozeEligible = currentIntent.getBooleanExtra(EXTRA_ALLOW_SNOOZE, false) && !locked && blockedPackage.isNotBlank()
+        val previewDecision = if (snoozeEligible) {
+            AndroidEnforcementPolicy.resolveSnoozeRequest(
+                blockedPackage = blockedPackage,
+                commitmentLocked = locked,
+                allowance = appState.toAllowanceState(),
+                windows = appState.scheduleWindows,
+                fallbackMode = appState.scheduleMode,
+                requestedMinutes = requestedSnoozeMinutes
+            )
+        } else {
+            null
+        }
 
         setContent {
+            var snoozeNotice by remember(blockedPackage, locked) { mutableStateOf("") }
+            var currentPreview by remember(blockedPackage, locked) { mutableStateOf(previewDecision) }
+
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Color(0xFF14B8A6),
@@ -99,12 +127,36 @@ class BlockedOverlayActivity : ComponentActivity() {
                         if (blockedPackage.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                blockedPackage,
-                                style = MaterialTheme.typography.bodySmall,
+                                displayLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center
                             )
+                            if (displayLabel != blockedPackage) {
+                                Text(
+                                    blockedPackage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            if (scheduleEval.allowanceExhausted) {
+                                "Daily allowance: 0m / ${scheduleEval.allowance.dailyLimitMinutes}m left (resets $resetLabel)"
+                            } else {
+                                "Daily allowance: ${scheduleEval.remainingMinutes}m / ${scheduleEval.allowance.dailyLimitMinutes}m left"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (scheduleEval.allowanceExhausted) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(14.dp))
                         Text(
                             if (locked) {
                                 "Commitment Lock is active. Stay aligned with your goals until your lock ends or a trusted contact releases it."
@@ -134,15 +186,50 @@ class BlockedOverlayActivity : ComponentActivity() {
                         ) {
                             Text("Open Aperto Goals")
                         }
-                        if (allowSnooze) {
+                        if (snoozeEligible) {
                             Spacer(Modifier.height(10.dp))
+                            val canSnooze = currentPreview?.allowed == true
+                            val grantMins = currentPreview?.grantedMinutes ?: 0
                             TextButton(
+                                enabled = canSnooze,
                                 onClick = {
-                                    AppBlockMonitorService.snoozePackage(blockedPackage)
-                                    finish()
+                                    val decision = store.tryConsumeSnoozeAllowance(
+                                        blockedPackage = blockedPackage,
+                                        requestedMinutes = requestedSnoozeMinutes
+                                    )
+                                    if (decision.allowed) {
+                                        AppBlockMonitorService.snoozePackage(blockedPackage, decision.durationMs)
+                                        try {
+                                            startService(
+                                                Intent(this@BlockedOverlayActivity, AppBlockMonitorService::class.java)
+                                                    .setAction(AppBlockMonitorService.ACTION_RELOAD)
+                                            )
+                                        } catch (_: Exception) {
+                                            // Best-effort refresh; service also polls PolicyStore.
+                                        }
+                                        finish()
+                                    } else {
+                                        currentPreview = decision
+                                        snoozeNotice = decision.reason
+                                    }
                                 }
                             ) {
-                                Text("Allow 5 minutes (Flexible Mode)")
+                                Text(
+                                    if (canSnooze) {
+                                        "Use ${grantMins}m of daily allowance (Flexible Mode)"
+                                    } else {
+                                        "Allowance exhausted (resets $resetLabel)"
+                                    }
+                                )
+                            }
+                            if (snoozeNotice.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    snoozeNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
+                                )
                             }
                         }
                     }

@@ -131,6 +131,7 @@ class PolicyStore(context: Context) {
         appContext.getSharedPreferences("aperto_analytics_v1", Context.MODE_PRIVATE)
 
     companion object {
+        private val policyLock = Any()
         private val analyticsLock = Any()
     }
 
@@ -213,6 +214,32 @@ class PolicyStore(context: Context) {
 
     fun recordBootRecoveryStatus(status: String) {
         prefs.edit().putString("last_boot_recovery_status", status.trim()).apply()
+    }
+
+    /**
+     * Atomically evaluates a Flexible Mode snooze request against the persisted
+     * policy and Commitment Lock state, persisting the updated daily allowance
+     * when granted.
+     */
+    fun tryConsumeSnoozeAllowance(
+        blockedPackage: String,
+        requestedMinutes: Int = 5,
+        now: LocalDateTime = LocalDateTime.now()
+    ): SnoozeAllowanceDecision = synchronized(policyLock) {
+        val current = load()
+        val decision = AndroidEnforcementPolicy.resolveSnoozeRequest(
+            blockedPackage = blockedPackage,
+            commitmentLocked = current.isEffectivelyLocked(),
+            allowance = current.toAllowanceState(),
+            windows = current.scheduleWindows,
+            fallbackMode = current.scheduleMode,
+            requestedMinutes = requestedMinutes,
+            now = now
+        )
+        if (decision.allowed) {
+            save(current.withAllowanceState(decision.updatedAllowance))
+        }
+        decision
     }
 
     fun loadAnalytics(): AnalyticsSnapshot = synchronized(analyticsLock) {

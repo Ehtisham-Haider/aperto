@@ -322,7 +322,110 @@ object AndroidEnforcementPolicy {
         if (lastActionEpochMs <= 0L || nowEpochMs < lastActionEpochMs) return true
         return (nowEpochMs - lastActionEpochMs) >= cooldownMs
     }
+
+    /**
+     * Evaluates whether a Flexible Mode app snooze request can be granted against
+     * Commitment Lock state and remaining daily recreation allowance (with budget-day rollover).
+     * Grants at most `requestedMinutes`, capped by the remaining allowance so users
+     * cannot bypass their daily budget via repeated snooze taps.
+     */
+    fun resolveSnoozeRequest(
+        blockedPackage: String,
+        commitmentLocked: Boolean,
+        allowance: AndroidAllowanceState,
+        windows: List<AndroidScheduleWindow> = emptyList(),
+        fallbackMode: String = "study",
+        requestedMinutes: Int = 5,
+        now: java.time.LocalDateTime = java.time.LocalDateTime.now()
+    ): SnoozeAllowanceDecision {
+        val pkg = blockedPackage.trim()
+        val requested = requestedMinutes.coerceIn(1, 60)
+        val eval = ScheduleEngine.evaluateSchedule(
+            windows = windows,
+            fallbackMode = fallbackMode,
+            allowance = allowance,
+            now = now
+        )
+        val resetLabel = ScheduleEngine.formatTime(eval.allowance.resetHour, eval.allowance.resetMinute)
+
+        if (commitmentLocked) {
+            return SnoozeAllowanceDecision(
+                allowed = false,
+                grantedMinutes = 0,
+                durationMs = 0L,
+                remainingBefore = eval.remainingMinutes,
+                remainingAfter = eval.remainingMinutes,
+                updatedAllowance = eval.allowance,
+                reason = "Commitment Lock is active — snooze is disabled."
+            )
+        }
+        if (pkg.isEmpty()) {
+            return SnoozeAllowanceDecision(
+                allowed = false,
+                grantedMinutes = 0,
+                durationMs = 0L,
+                remainingBefore = eval.remainingMinutes,
+                remainingAfter = eval.remainingMinutes,
+                updatedAllowance = eval.allowance,
+                reason = "No app specified for snooze."
+            )
+        }
+        if (eval.remainingMinutes <= 0) {
+            return SnoozeAllowanceDecision(
+                allowed = false,
+                grantedMinutes = 0,
+                durationMs = 0L,
+                remainingBefore = 0,
+                remainingAfter = 0,
+                updatedAllowance = eval.allowance,
+                reason = "Daily recreation allowance exhausted — resets at $resetLabel."
+            )
+        }
+
+        val grant = minOf(requested, eval.remainingMinutes)
+        val consumed = ScheduleEngine.consumeAllowance(
+            allowance = eval.allowance,
+            minutes = grant,
+            windows = windows,
+            fallbackMode = fallbackMode,
+            now = now
+        ).getOrElse {
+            return SnoozeAllowanceDecision(
+                allowed = false,
+                grantedMinutes = 0,
+                durationMs = 0L,
+                remainingBefore = eval.remainingMinutes,
+                remainingAfter = eval.remainingMinutes,
+                updatedAllowance = eval.allowance,
+                reason = it.message ?: "Unable to consume allowance."
+            )
+        }
+
+        return SnoozeAllowanceDecision(
+            allowed = true,
+            grantedMinutes = grant,
+            durationMs = grant * 60_000L,
+            remainingBefore = eval.remainingMinutes,
+            remainingAfter = consumed.remainingMinutes,
+            updatedAllowance = consumed.allowance,
+            reason = if (grant < requested) {
+                "Allowing final ${grant}m of today's recreation allowance."
+            } else {
+                "Allowing ${grant}m (${consumed.remainingMinutes}m left today)."
+            }
+        )
+    }
 }
+
+data class SnoozeAllowanceDecision(
+    val allowed: Boolean,
+    val grantedMinutes: Int,
+    val durationMs: Long,
+    val remainingBefore: Int,
+    val remainingAfter: Int,
+    val updatedAllowance: AndroidAllowanceState,
+    val reason: String
+)
 
 /**
  * Pure Kotlin decision model for resuming local enforcement services after device reboot
