@@ -162,4 +162,103 @@ class CommitmentLockVerifierTest {
         assertFalse(mismatch.ok)
         assertTrue(mismatch.reason.contains("does not match", ignoreCase = true))
     }
+
+    @Test
+    fun validateAndBuildActivationPreventsPermanentSelfLockout() {
+        val now = Instant.parse("2027-01-02T00:00:00.000Z")
+
+        // No duration and no public key must be rejected
+        val selfLock = CommitmentLockVerifier.validateAndBuildActivation(
+            publicKeyHex = "",
+            durationHours = null,
+            commitmentId = "cmt-self-lock",
+            now = now
+        )
+        assertTrue(selfLock.isFailure)
+        assertTrue(selfLock.exceptionOrNull()?.message?.contains("lockout", ignoreCase = true) == true)
+
+        // Invalid public key must be rejected even with a duration
+        val badKey = CommitmentLockVerifier.validateAndBuildActivation(
+            publicKeyHex = "not-a-hex-key",
+            durationHours = 24L,
+            commitmentId = "cmt-bad-key",
+            now = now
+        )
+        assertTrue(badKey.isFailure)
+
+        // Non-positive duration must be rejected
+        val zeroDuration = CommitmentLockVerifier.validateAndBuildActivation(
+            publicKeyHex = "",
+            durationHours = 0L,
+            commitmentId = "cmt-zero",
+            now = now
+        )
+        assertTrue(zeroDuration.isFailure)
+
+        // Duration-only activation succeeds and sets endsAtIso
+        val timed = CommitmentLockVerifier.validateAndBuildActivation(
+            publicKeyHex = "",
+            durationHours = 72L,
+            commitmentId = "cmt-timed",
+            now = now
+        ).getOrThrow()
+        assertTrue(timed.active)
+        assertEquals("2027-01-05T00:00:00Z", timed.endsAtIso)
+        assertTrue(CommitmentLockVerifier.isEffectivelyLocked(timed, now.plusSeconds(3600)))
+
+        // Indefinite activation succeeds when valid Ed25519 public key is provided
+        val keyed = CommitmentLockVerifier.validateAndBuildActivation(
+            publicKeyHex = rfcTest1Pub.uppercase(),
+            durationHours = null,
+            commitmentId = "cmt-keyed",
+            now = now
+        ).getOrThrow()
+        assertTrue(keyed.active)
+        assertEquals("", keyed.endsAtIso)
+        assertEquals(rfcTest1Pub, keyed.trustedPublicKeyHex)
+    }
+
+    @Test
+    fun tracksExpiryFormatsRemainingAndClearsExpiredLocks() {
+        val now = Instant.parse("2027-01-02T00:00:00.000Z")
+        val state = CommitmentLockState(
+            commitmentId = "cmt-expiry-01",
+            active = true,
+            endsAtIso = "2027-01-04T04:30:00Z"
+        )
+
+        assertFalse(CommitmentLockVerifier.isExpired(state, now))
+        assertEquals("2d 4h", CommitmentLockVerifier.formatRemainingDuration(state.endsAtIso, now))
+        assertEquals("45m", CommitmentLockVerifier.formatRemainingDuration("2027-01-02T00:45:00Z", now))
+        assertEquals("<1m", CommitmentLockVerifier.formatRemainingDuration("2027-01-02T00:00:30Z", now))
+
+        val activeStatus = CommitmentLockVerifier.describeStatus(state, "Deep Study", now)
+        assertEquals(CommitmentLockPhase.ACTIVE, activeStatus.phase)
+        assertTrue(activeStatus.effectivelyLocked)
+        assertTrue(activeStatus.summary.contains("2d 4h left"))
+
+        // Calling clearExpiredLock before expiry must not unlock
+        val unchanged = CommitmentLockVerifier.clearExpiredLock(state, now.plusSeconds(60))
+        assertTrue(unchanged.active)
+
+        // Temporary release status
+        val tempState = state.copy(temporaryReleaseUntilIso = "2027-01-02T01:15:00Z")
+        val tempStatus = CommitmentLockVerifier.describeStatus(tempState, "Deep Study", now)
+        assertEquals(CommitmentLockPhase.TEMPORARY_RELEASE, tempStatus.phase)
+        assertFalse(tempStatus.effectivelyLocked)
+        assertEquals("1h 15m", tempStatus.remainingText)
+
+        // After expiry, status is EXPIRED and clearExpiredLock resets to unlocked
+        val afterExpiry = Instant.parse("2027-01-04T04:30:00Z")
+        assertTrue(CommitmentLockVerifier.isExpired(state, afterExpiry))
+        assertFalse(CommitmentLockVerifier.isEffectivelyLocked(state, afterExpiry))
+        val expiredStatus = CommitmentLockVerifier.describeStatus(state, "Deep Study", afterExpiry)
+        assertEquals(CommitmentLockPhase.EXPIRED, expiredStatus.phase)
+        assertFalse(expiredStatus.effectivelyLocked)
+
+        val cleared = CommitmentLockVerifier.clearExpiredLock(state, afterExpiry)
+        assertFalse(cleared.active)
+        assertEquals("", cleared.endsAtIso)
+        assertEquals(CommitmentLockPhase.UNLOCKED, CommitmentLockVerifier.describeStatus(cleared, "Deep Study", afterExpiry).phase)
+    }
 }
