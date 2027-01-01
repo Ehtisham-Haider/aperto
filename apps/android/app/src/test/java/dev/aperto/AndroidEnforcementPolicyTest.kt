@@ -221,4 +221,118 @@ class AndroidEnforcementPolicyTest {
         assertTrue(AndroidEnforcementPolicy.toggleBlockedPackage(initial, "not a package", false).isFailure)
         assertTrue(AndroidEnforcementPolicy.toggleBlockedPackage(initial, "singleword", false).isFailure)
     }
+
+    @Test
+    fun evaluateAccessibilitySurfaceDetailedReportsMatchKind() {
+        val shortsById = AccessibilitySurfaceSignal(
+            packageName = AndroidEnforcementPolicy.YOUTUBE_PACKAGE,
+            viewIds = setOf("com.google.android.youtube:id/reel_player_page_container")
+        )
+        assertEquals(
+            SurfaceEvaluationResult(SurfaceBlockReason.YOUTUBE_SHORTS, SurfaceMatchKind.VIEW_ID),
+            AndroidEnforcementPolicy.evaluateAccessibilitySurfaceDetailed(shortsById, defaultConfig)
+        )
+
+        val shortsByDesc = AccessibilitySurfaceSignal(
+            packageName = AndroidEnforcementPolicy.YOUTUBE_PACKAGE,
+            contentDescriptions = setOf("Like this short")
+        )
+        assertEquals(
+            SurfaceEvaluationResult(SurfaceBlockReason.YOUTUBE_SHORTS, SurfaceMatchKind.DESCRIPTION),
+            AndroidEnforcementPolicy.evaluateAccessibilitySurfaceDetailed(shortsByDesc, defaultConfig)
+        )
+
+        val reelsByDesc = AccessibilitySurfaceSignal(
+            packageName = AndroidEnforcementPolicy.INSTAGRAM_PACKAGE,
+            contentDescriptions = setOf("Share this reel")
+        )
+        assertEquals(
+            SurfaceEvaluationResult(SurfaceBlockReason.INSTAGRAM_REELS, SurfaceMatchKind.DESCRIPTION),
+            AndroidEnforcementPolicy.evaluateAccessibilitySurfaceDetailed(reelsByDesc, defaultConfig)
+        )
+
+        val exploreById = AccessibilitySurfaceSignal(
+            packageName = AndroidEnforcementPolicy.INSTAGRAM_PACKAGE,
+            viewIds = setOf("com.instagram.android:id/explore_grid")
+        )
+        assertEquals(
+            SurfaceEvaluationResult(SurfaceBlockReason.INSTAGRAM_EXPLORE, SurfaceMatchKind.VIEW_ID),
+            AndroidEnforcementPolicy.evaluateAccessibilitySurfaceDetailed(exploreById, defaultConfig)
+        )
+
+        val normalWatch = AccessibilitySurfaceSignal(
+            packageName = AndroidEnforcementPolicy.YOUTUBE_PACKAGE,
+            viewIds = setOf("com.google.android.youtube:id/watch_player")
+        )
+        assertEquals(
+            SurfaceEvaluationResult(SurfaceBlockReason.NONE, SurfaceMatchKind.NONE),
+            AndroidEnforcementPolicy.evaluateAccessibilitySurfaceDetailed(normalWatch, defaultConfig)
+        )
+    }
+
+    @Test
+    fun accessibilityDiagnosticsParsesSettingsAndFormatsSummaries() {
+        val pkg = "dev.aperto"
+        val cls = "dev.aperto.ApertoAccessibilityService"
+
+        assertTrue(
+            AccessibilityDiagnostics.isEnabledInSettingsList(
+                "com.other/com.other.Svc:$pkg/$cls",
+                pkg,
+                cls
+            )
+        )
+        assertTrue(
+            AccessibilityDiagnostics.isEnabledInSettingsList(
+                "DEV.APERTO/.ApertoAccessibilityService",
+                pkg,
+                cls
+            )
+        )
+        assertFalse(
+            AccessibilityDiagnostics.isEnabledInSettingsList(
+                "com.other/com.other.ApertoAccessibilityService",
+                pkg,
+                cls
+            )
+        )
+        assertFalse(AccessibilityDiagnostics.isEnabledInSettingsList(null, pkg, cls))
+        assertFalse(AccessibilityDiagnostics.isEnabledInSettingsList("", pkg, cls))
+
+        assertEquals("Connected", AccessibilityDiagnostics.formatStatusLabel(true, true))
+        assertEquals("Enabled (awaiting reconnect)", AccessibilityDiagnostics.formatStatusLabel(false, true))
+        assertEquals("Not enabled", AccessibilityDiagnostics.formatStatusLabel(false, false))
+
+        assertEquals(
+            "YouTube Shorts • Instagram Reels • Instagram Explore",
+            AccessibilityDiagnostics.formatActiveProtections(defaultConfig)
+        )
+        assertEquals(
+            "Enforcement paused",
+            AccessibilityDiagnostics.formatActiveProtections(defaultConfig.copy(enabled = false))
+        )
+        assertEquals(
+            "None selected",
+            AccessibilityDiagnostics.formatActiveProtections(
+                defaultConfig.copy(
+                    blockYouTubeShorts = false,
+                    blockInstagramReels = false,
+                    blockInstagramExplore = false
+                )
+            )
+        )
+        assertEquals(
+            "Shorts: 3 • Reels: 2 • Explore: 0",
+            AccessibilityDiagnostics.formatSurfaceBreakdown(3L, 2L, -1L)
+        )
+        assertEquals(
+            "YouTube Shorts (via view ID)",
+            AccessibilityDiagnostics.formatLastBlockedSummary("YouTube Shorts", SurfaceMatchKind.VIEW_ID)
+        )
+        assertEquals("", AccessibilityDiagnostics.formatLastBlockedSummary("  ", SurfaceMatchKind.VIEW_ID))
+        assertEquals("no events yet", AccessibilityDiagnostics.formatLastEventAge(0L, 10_000L))
+        assertEquals("just now", AccessibilityDiagnostics.formatLastEventAge(8_000L, 10_000L))
+        assertEquals("45s ago", AccessibilityDiagnostics.formatLastEventAge(15_000L, 60_000L))
+        assertEquals("5m ago", AccessibilityDiagnostics.formatLastEventAge(0L + 1_000L, 301_000L))
+    }
 }
