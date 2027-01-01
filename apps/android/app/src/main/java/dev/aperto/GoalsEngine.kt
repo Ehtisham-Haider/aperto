@@ -179,7 +179,9 @@ object GoalsEngine {
         allowanceRemainingMinutes: Int,
         dailyLimitMinutes: Int,
         effectivelyLocked: Boolean,
-        lockName: String = ""
+        lockName: String = "",
+        weeklyAnalytics: AnalyticsSummary? = null,
+        monthlyAnalytics: AnalyticsSummary? = null
     ): String {
         val summary = buildProgressSummary(goals, tasks)
         val sb = StringBuilder()
@@ -200,6 +202,33 @@ object GoalsEngine {
             "Flexible Mode"
         }
         sb.appendLine("- Commitment Lock: $lockText")
+        if (weeklyAnalytics != null || monthlyAnalytics != null) {
+            sb.appendLine()
+            sb.appendLine("## Focus Analytics (Local)")
+            fun appendAnalyticsWindow(label: String, stats: AnalyticsSummary) {
+                val avgText = String.format(Locale.US, "%.1f", stats.dailyAverage)
+                sb.appendLine(
+                    "- $label: ${stats.totalBlocked} blocks " +
+                        "(DNS ${stats.dnsBlocked}, App ${stats.appBlocked}, Surface ${stats.surfaceBlocked}) • " +
+                        "avg $avgText/day"
+                )
+                if (stats.peakDate != null && stats.peakCount > 0L) {
+                    sb.appendLine("  - Peak day: ${stats.peakDate} (${stats.peakCount} blocks)")
+                }
+            }
+            weeklyAnalytics?.let { appendAnalyticsWindow("Last ${it.rangeDays} days", it) }
+            monthlyAnalytics?.let { appendAnalyticsWindow("Last ${it.rangeDays} days", it) }
+            val topTargets = (monthlyAnalytics ?: weeklyAnalytics)?.breakdown.orEmpty().take(5)
+            if (topTargets.isEmpty()) {
+                sb.appendLine("- Top blocked targets: none recorded yet.")
+            } else {
+                sb.appendLine("- Top blocked targets:")
+                for (entry in topTargets) {
+                    val catLabel = entry.category?.label ?: "Other"
+                    sb.appendLine("  - ${entry.label} [$catLabel]: ${entry.count} (${entry.sharePercent}%)")
+                }
+            }
+        }
         sb.appendLine()
         sb.appendLine("## Goals & Milestones")
         if (goals.isEmpty()) {

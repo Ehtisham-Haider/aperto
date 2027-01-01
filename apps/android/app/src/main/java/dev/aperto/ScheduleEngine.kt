@@ -333,6 +333,45 @@ object ScheduleEngine {
     }
 
     /**
+     * Applies an edit to an existing schedule window while normalizing fields and
+     * preventing weakening of active non-recreation windows under Commitment Lock.
+     */
+    fun applyWindowEdit(
+        windows: List<AndroidScheduleWindow>,
+        updated: AndroidScheduleWindow,
+        commitmentLocked: Boolean,
+        allowance: AndroidAllowanceState = AndroidAllowanceState()
+    ): Result<List<AndroidScheduleWindow>> {
+        val existing = windows.firstOrNull { it.id == updated.id }
+            ?: return Result.failure(IllegalArgumentException("Schedule window not found."))
+        val normalizedMode = normalizeMode(updated.mode)
+        val cleanName = updated.name.trim().ifEmpty {
+            "${normalizedMode.replaceFirstChar { it.uppercase() }} Window"
+        }
+        val cleanDays = updated.daysOfWeek.filter { it in 1..7 }.toSet().ifEmpty {
+            existing.daysOfWeek.filter { it in 1..7 }.toSet().ifEmpty { setOf(1, 2, 3, 4, 5, 6, 7) }
+        }
+        val normalized = existing.copy(
+            name = cleanName,
+            mode = normalizedMode,
+            daysOfWeek = cleanDays,
+            startHour = updated.startHour.coerceIn(0, 23),
+            startMinute = updated.startMinute.coerceIn(0, 59),
+            endHour = updated.endHour.coerceIn(0, 23),
+            endMinute = updated.endMinute.coerceIn(0, 59),
+            allDay = updated.allDay,
+            enabled = updated.enabled
+        )
+        val nextWindows = windows.map { if (it.id == existing.id) normalized else it }
+        if (commitmentLocked && isWeakeningScheduleChange(windows, nextWindows, allowance, allowance)) {
+            return Result.failure(
+                IllegalStateException("Cannot disable or downgrade an active focus window while Commitment Lock is active.")
+            )
+        }
+        return Result.success(nextWindows)
+    }
+
+    /**
      * Compact, deterministic serialization for SharedPreferences string sets
      * without introducing third-party JSON dependencies.
      */

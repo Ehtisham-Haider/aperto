@@ -345,4 +345,67 @@ class ScheduleEngineTest {
         assertTrue(lockedGuard.shouldEnforce)
         assertEquals("Commitment Lock active", lockedGuard.reason)
     }
+
+    @Test
+    fun appliesWindowEditsAndGuardsWeakeningUnderLock() {
+        val original = AndroidScheduleWindow(
+            id = "w1",
+            name = "Morning Study",
+            mode = "study",
+            daysOfWeek = setOf(1, 2, 3, 4, 5),
+            startHour = 9,
+            startMinute = 0,
+            endHour = 12,
+            endMinute = 0,
+            allDay = false,
+            enabled = true
+        )
+
+        // Normal unlocked edit updates fields and normalizes blank name
+        val edited = ScheduleEngine.applyWindowEdit(
+            windows = listOf(original),
+            updated = original.copy(name = "  ", mode = "work", startHour = 8, endHour = 17, daysOfWeek = setOf(1, 3, 5)),
+            commitmentLocked = false
+        ).getOrThrow()
+        assertEquals(1, edited.size)
+        assertEquals("Work Window", edited[0].name)
+        assertEquals("work", edited[0].mode)
+        assertEquals(8, edited[0].startHour)
+        assertEquals(17, edited[0].endHour)
+        assertEquals(setOf(1, 3, 5), edited[0].daysOfWeek)
+
+        // Locked edit rejects downgrading active focus window to recreation
+        val downgradeAttempt = ScheduleEngine.applyWindowEdit(
+            windows = listOf(original),
+            updated = original.copy(mode = "recreation"),
+            commitmentLocked = true
+        )
+        assertTrue(downgradeAttempt.isFailure)
+
+        // Locked edit rejects disabling active focus window
+        val disableAttempt = ScheduleEngine.applyWindowEdit(
+            windows = listOf(original),
+            updated = original.copy(enabled = false),
+            commitmentLocked = true
+        )
+        assertTrue(disableAttempt.isFailure)
+
+        // Locked edit permits renaming / tightening focus window
+        val renameAttempt = ScheduleEngine.applyWindowEdit(
+            windows = listOf(original),
+            updated = original.copy(name = "Deep Study", mode = "work", endHour = 13),
+            commitmentLocked = true
+        ).getOrThrow()
+        assertEquals("Deep Study", renameAttempt[0].name)
+        assertEquals("work", renameAttempt[0].mode)
+        assertEquals(13, renameAttempt[0].endHour)
+
+        // Missing window ID fails cleanly
+        val missingAttempt = ScheduleEngine.applyWindowEdit(
+            windows = listOf(original),
+            updated = original.copy(id = "missing"),
+            commitmentLocked = false
+        )
+        assertTrue(missingAttempt.isFailure)
+    }
 }
