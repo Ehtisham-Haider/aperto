@@ -51,6 +51,7 @@ function createMockDaemonServer(initialConfig) {
         commitmentLocked: locked,
         autoEnforceIntervalSecs: 30,
         hostsFilePath: '/etc/hosts',
+        configPath: '/etc/aperto/config.json',
       });
     }
 
@@ -66,6 +67,25 @@ function createMockDaemonServer(initialConfig) {
         blockedByPlatform: config.analytics?.blockedByPlatform ?? {},
         blockedByDomain: config.analytics?.blockedByDomain ?? {},
         dailyCounts: config.analytics?.dailyCounts ?? {},
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/v1/allowance/consume') {
+      const body = await readJson(req);
+      const minutes = Number(body.minutes);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+        return sendJson(res, 400, { ok: false, error: 'minutes must be between 1 and 1440' });
+      }
+      config.allowance = config.allowance ?? { dailyLimitMinutes: 120, usedMinutes: 0, resetHour: 4, resetMinute: 0 };
+      config.allowance.usedMinutes = (Number(config.allowance.usedMinutes) || 0) + minutes;
+      const limit = Number(config.allowance.dailyLimitMinutes) || 0;
+      const remaining = Math.max(0, limit - config.allowance.usedMinutes);
+      return sendJson(res, 200, {
+        ok: true,
+        usedMinutes: config.allowance.usedMinutes,
+        remainingMinutes: remaining,
+        allowanceRemainingMinutes: remaining,
+        dailyLimitMinutes: limit,
       });
     }
 
@@ -424,6 +444,52 @@ test('desktop loopback integration: /config, /commitment/activate, 403 rollback,
     assert.equal(daemon.getConfig().allowance.resetHour, 5);
     assert.equal(daemon.getConfig().allowance.resetMinute, 30);
     assert.equal(vm.runInContext('state.goals[0].title', sandbox), 'Imported Goal');
+
+    // 11. Connected allowance consume (+5m and +15m) calls POST /api/v1/allowance/consume
+    const beforeConsumeCount = daemon.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/allowance/consume').length;
+    await vm.runInContext('consumeAllowance(5)', sandbox);
+    await vm.runInContext('consumeAllowance(15)', sandbox);
+    const afterConsumeCount = daemon.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/allowance/consume').length;
+    assert.equal(afterConsumeCount - beforeConsumeCount, 2);
+    assert.equal(daemon.getConfig().allowance.usedMinutes, 25);
+    assert.equal(vm.runInContext('state.allowance.usedMinutes', sandbox), 25);
+    assert.equal(vm.runInContext('daemonConfigCache.allowance.usedMinutes', sandbox), 25);
+    assert.equal(vm.runInContext('allowanceNotice.isError', sandbox), false);
+    assert.match(vm.runInContext('allowanceNotice.text', sandbox), /25m \/ 45m used, 20m remaining/);
+    const scheduleHtml = vm.runInContext('renderSchedule()', sandbox);
+    assert.match(scheduleHtml, /id="addUsage5Btn"/);
+    assert.match(scheduleHtml, /id="addUsageBtn"/);
+    assert.match(scheduleHtml, /20m left/);
+
+    // 12. Invalid allowance minutes rejected locally without hitting daemon
+    await vm.runInContext('consumeAllowance(0)', sandbox);
+    assert.equal(vm.runInContext('allowanceNotice.isError', sandbox), true);
+    assert.equal(daemon.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/allowance/consume').length, afterConsumeCount);
+
+    // 13. Offline allowance consume updates local state gracefully
+    vm.runInContext('daemonStatus.connected = false', sandbox);
+    await vm.runInContext('consumeAllowance(30)', sandbox);
+    assert.equal(vm.runInContext('state.allowance.usedMinutes', sandbox), 45);
+    assert.equal(vm.runInContext('allowanceNotice.isError', sandbox), false);
+    assert.match(vm.runInContext('allowanceNotice.text', sandbox), /while offline/);
+    assert.match(vm.runInContext('renderSchedule()', sandbox), /Exhausted/);
+
+    // 14. Health diagnostics capture full daemon metadata and latency on custom loopback endpoint
+    await vm.runInContext('checkDaemonHealth()', sandbox);
+    assert.equal(vm.runInContext('daemonStatus.connected', sandbox), true);
+    assert.equal(vm.runInContext('daemonStatus.service', sandbox), 'aperto-daemon');
+    assert.equal(vm.runInContext('daemonStatus.enforcementEnabled', sandbox), true);
+    assert.equal(vm.runInContext('daemonStatus.commitmentLocked', sandbox), false);
+    assert.equal(vm.runInContext('daemonStatus.autoEnforceIntervalSecs', sandbox), 30);
+    assert.equal(vm.runInContext('daemonStatus.hostsFilePath', sandbox), '/etc/hosts');
+    assert.equal(vm.runInContext('daemonStatus.configPath', sandbox), '/etc/aperto/config.json');
+    assert.equal(typeof vm.runInContext('daemonStatus.lastHealthLatencyMs', sandbox), 'number');
+    assert.equal(vm.runInContext('healthNotice.isError', sandbox), false);
+    assert.match(vm.runInContext('healthNotice.text', sandbox), /Daemon healthy v0\.9\.0/);
+    const privacyHtml = vm.runInContext('renderPrivacy()', sandbox);
+    assert.match(privacyHtml, /\/etc\/aperto\/config\.json/);
+    assert.match(privacyHtml, /\/etc\/hosts/);
+    assert.match(privacyHtml, /30s/);
   } finally {
     await daemon.close();
   }

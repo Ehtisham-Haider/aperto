@@ -872,3 +872,86 @@ test('desktop filters, sorts, tracks history, and XSS-escapes local media scan r
   assert.match(mediaHtml, /&lt;img src=x&gt;/);
   assert.doesNotMatch(mediaHtml, /<img src=x>/);
 });
+
+test('desktop validates loopback daemon URLs, escapes diagnostics, and renders health panel', () => {
+  const storage = new Map();
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    URL,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+    },
+    document: {
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ click() {} }),
+    },
+    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(appJs, sandbox, { filename: 'app.js' });
+
+  // Valid loopback URLs accepted & normalized
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('http://127.0.0.1:47321/api/v1/').url`, sandbox), 'http://127.0.0.1:47321');
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('http://localhost:48000').url`, sandbox), 'http://localhost:48000');
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('http://[::1]:47321').url`, sandbox), 'http://[::1]:47321');
+
+  // Non-loopback, credentials, query, fragment, and invalid paths rejected
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('https://evil.example.com:47321').ok`, sandbox), false);
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('http://user:pass@127.0.0.1:47321').ok`, sandbox), false);
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('http://127.0.0.1:47321?foo=bar').ok`, sandbox), false);
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('http://127.0.0.1:47321/admin').ok`, sandbox), false);
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('ftp://127.0.0.1:47321').ok`, sandbox), false);
+  assert.equal(vm.runInContext(`normalizeDaemonUrl('').ok`, sandbox), false);
+
+  // Rendered privacy view includes controls and escapes diagnostic strings
+  vm.runInContext(`
+    daemonStatus = {
+      ...daemonStatus,
+      connected: true,
+      service: 'aperto-daemon',
+      version: '0.9.0',
+      os: 'windows',
+      arch: 'aarch64',
+      enforcementEnabled: true,
+      commitmentLocked: false,
+      autoEnforceIntervalSecs: 30,
+      lastHealthLatencyMs: 12,
+      lastCheckedAt: '2027-01-01T10:00:00.000Z',
+      hostsFilePath: 'C:\\\\Windows\\\\<hosts>',
+      configPath: 'C:\\\\Users\\\\<script>\\\\config.json',
+    };
+    healthNotice = { isError: false, text: 'Healthy <ok>' };
+  `, sandbox);
+  const html = vm.runInContext(`renderPrivacy()`, sandbox);
+  assert.match(html, /id="daemonUrlInput"/);
+  assert.match(html, /id="saveDaemonUrlBtn"/);
+  assert.match(html, /id="checkDaemonHealthBtn"/);
+  assert.match(html, /id="resetDaemonUrlBtn"/);
+  assert.match(html, /Daemon Connection &amp; Health Diagnostics/);
+  assert.match(html, /12 ms/);
+  assert.match(html, /30s/);
+  assert.match(html, /Enabled/);
+  assert.match(html, /Unlocked/);
+  assert.match(html, /&lt;hosts&gt;/);
+  assert.doesNotMatch(html, /<hosts>/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /Healthy &lt;ok&gt;/);
+});
