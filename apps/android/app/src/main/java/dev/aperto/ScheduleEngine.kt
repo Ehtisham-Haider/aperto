@@ -35,6 +35,21 @@ data class ScheduleEvaluation(
 )
 
 /**
+ * Unified schedule-aware enforcement decision shared by Aperto's Android
+ * VPN DNS sinkhole, UsageStatsManager app monitor, optional AccessibilityService,
+ * and Dashboard UI.
+ */
+data class EffectiveEnforcementDecision(
+    val shouldEnforce: Boolean,
+    val activeMode: String,
+    val activeWindowName: String,
+    val remainingMinutes: Int,
+    val allowanceExhausted: Boolean,
+    val commitmentLocked: Boolean,
+    val reason: String
+)
+
+/**
  * Pure Kotlin schedule & daily recreation allowance engine mirroring
  * `@aperto/core` and `crates/aperto-core`.
  *
@@ -168,6 +183,109 @@ object ScheduleEngine {
             allowanceExhausted = remaining == 0,
             didReset = didReset
         )
+    }
+
+    /**
+     * Resolves whether Aperto should actively block distractions right now,
+     * combining `enforcementEnabled`, active schedule window, daily recreation
+     * allowance rollover, and active Commitment Lock state.
+     *
+     * Rules:
+     * - If `configEnabled` is false and no Commitment Lock is active, enforcement is paused.
+     * - If Commitment Lock is active, enforcement remains engaged even if `configEnabled` is false.
+     * - In `study` or `work` mode, enforcement is active.
+     * - In `recreation` mode, enforcement relaxes while daily allowance minutes remain,
+     *   and automatically re-engages as soon as the allowance is exhausted.
+     */
+    fun resolveEffectiveEnforcement(
+        configEnabled: Boolean,
+        windows: List<AndroidScheduleWindow>,
+        fallbackMode: String,
+        allowance: AndroidAllowanceState,
+        commitmentLocked: Boolean = false,
+        now: LocalDateTime = LocalDateTime.now()
+    ): EffectiveEnforcementDecision {
+        val eval = evaluateSchedule(
+            windows = windows,
+            fallbackMode = fallbackMode,
+            allowance = allowance,
+            now = now
+        )
+        val windowName = eval.activeWindow?.name.orEmpty()
+        val modeLabel = eval.activeMode.replaceFirstChar { it.titlecase(Locale.ROOT) }
+
+        if (!configEnabled && !commitmentLocked) {
+            return EffectiveEnforcementDecision(
+                shouldEnforce = false,
+                activeMode = eval.activeMode,
+                activeWindowName = windowName,
+                remainingMinutes = eval.remainingMinutes,
+                allowanceExhausted = eval.allowanceExhausted,
+                commitmentLocked = false,
+                reason = "Filtering paused"
+            )
+        }
+
+        if (!configEnabled && commitmentLocked) {
+            return EffectiveEnforcementDecision(
+                shouldEnforce = true,
+                activeMode = eval.activeMode,
+                activeWindowName = windowName,
+                remainingMinutes = eval.remainingMinutes,
+                allowanceExhausted = eval.allowanceExhausted,
+                commitmentLocked = true,
+                reason = "Commitment Lock active"
+            )
+        }
+
+        if (eval.activeMode != "recreation") {
+            val reason = if (windowName.isNotEmpty()) {
+                "$modeLabel window: $windowName"
+            } else {
+                "$modeLabel mode active"
+            }
+            return EffectiveEnforcementDecision(
+                shouldEnforce = true,
+                activeMode = eval.activeMode,
+                activeWindowName = windowName,
+                remainingMinutes = eval.remainingMinutes,
+                allowanceExhausted = eval.allowanceExhausted,
+                commitmentLocked = commitmentLocked,
+                reason = reason
+            )
+        }
+
+        return if (eval.allowanceExhausted) {
+            EffectiveEnforcementDecision(
+                shouldEnforce = true,
+                activeMode = eval.activeMode,
+                activeWindowName = windowName,
+                remainingMinutes = 0,
+                allowanceExhausted = true,
+                commitmentLocked = commitmentLocked,
+                reason = "Daily recreation allowance exhausted"
+            )
+        } else {
+            val breakLabel = if (windowName.isNotEmpty()) {
+                "$windowName (${eval.remainingMinutes}m left)"
+            } else {
+                "Recreation break (${eval.remainingMinutes}m left)"
+            }
+            EffectiveEnforcementDecision(
+                shouldEnforce = false,
+                activeMode = eval.activeMode,
+                activeWindowName = windowName,
+                remainingMinutes = eval.remainingMinutes,
+                allowanceExhausted = false,
+                commitmentLocked = commitmentLocked,
+                reason = breakLabel
+            )
+        }
+    }
+
+    fun formatEnforcementSummary(decision: EffectiveEnforcementDecision): String {
+        val state = if (decision.shouldEnforce) "Enforcing" else "Relaxed"
+        return "$state — ${decision.reason}"
     }
 
     /**

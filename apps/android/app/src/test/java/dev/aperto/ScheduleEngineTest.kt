@@ -232,4 +232,117 @@ class ScheduleEngineTest {
         assertEquals(30, decoded[0].startMinute)
         assertFalse(decoded[1].enabled)
     }
+
+    @Test
+    fun resolvesEffectiveEnforcementForModesAllowanceAndCommitmentLock() {
+        val mondayMorning = LocalDateTime.of(2027, 1, 4, 10, 0)
+        val mondayEvening = LocalDateTime.of(2027, 1, 4, 19, 0)
+        val studyWindow = AndroidScheduleWindow(
+            id = "s1",
+            name = "Morning Study",
+            mode = "study",
+            daysOfWeek = setOf(1, 2, 3, 4, 5),
+            startHour = 9,
+            startMinute = 0,
+            endHour = 12,
+            endMinute = 0
+        )
+        val recreationWindow = AndroidScheduleWindow(
+            id = "r1",
+            name = "Evening Break",
+            mode = "recreation",
+            daysOfWeek = setOf(1, 2, 3, 4, 5),
+            startHour = 18,
+            startMinute = 0,
+            endHour = 21,
+            endMinute = 0
+        )
+        val remainingAllowance = AndroidAllowanceState(
+            dailyLimitMinutes = 60,
+            usedMinutes = 15,
+            resetHour = 4,
+            resetMinute = 0,
+            lastResetDate = "2027-01-04"
+        )
+        val exhaustedAllowance = remainingAllowance.copy(usedMinutes = 60)
+
+        // Focus window enforces even with remaining recreation allowance
+        val duringStudy = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = true,
+            windows = listOf(studyWindow, recreationWindow),
+            fallbackMode = "recreation",
+            allowance = remainingAllowance,
+            commitmentLocked = false,
+            now = mondayMorning
+        )
+        assertTrue(duringStudy.shouldEnforce)
+        assertEquals("study", duringStudy.activeMode)
+        assertTrue(duringStudy.reason.contains("Morning Study"))
+        assertTrue(ScheduleEngine.formatEnforcementSummary(duringStudy).startsWith("Enforcing — "))
+
+        // Recreation window relaxes enforcement while allowance remains
+        val duringBreak = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = true,
+            windows = listOf(studyWindow, recreationWindow),
+            fallbackMode = "study",
+            allowance = remainingAllowance,
+            commitmentLocked = true,
+            now = mondayEvening
+        )
+        assertFalse(duringBreak.shouldEnforce)
+        assertEquals("recreation", duringBreak.activeMode)
+        assertEquals(45, duringBreak.remainingMinutes)
+        assertTrue(duringBreak.reason.contains("45m left"))
+        assertTrue(ScheduleEngine.formatEnforcementSummary(duringBreak).startsWith("Relaxed — "))
+
+        // Recreation window re-engages enforcement once daily allowance is exhausted
+        val breakExhausted = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = true,
+            windows = listOf(recreationWindow),
+            fallbackMode = "study",
+            allowance = exhaustedAllowance,
+            commitmentLocked = false,
+            now = mondayEvening
+        )
+        assertTrue(breakExhausted.shouldEnforce)
+        assertTrue(breakExhausted.allowanceExhausted)
+        assertEquals("Daily recreation allowance exhausted", breakExhausted.reason)
+
+        // Budget-day rollover resets exhausted allowance and relaxes recreation window again
+        val nextDayEvening = LocalDateTime.of(2027, 1, 5, 19, 0)
+        val afterRollover = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = true,
+            windows = listOf(recreationWindow),
+            fallbackMode = "study",
+            allowance = exhaustedAllowance,
+            commitmentLocked = false,
+            now = nextDayEvening
+        )
+        assertFalse(afterRollover.shouldEnforce)
+        assertFalse(afterRollover.allowanceExhausted)
+        assertEquals(60, afterRollover.remainingMinutes)
+
+        // Disabled filtering pauses enforcement when unlocked, but Commitment Lock still enforces
+        val paused = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = false,
+            windows = listOf(studyWindow),
+            fallbackMode = "study",
+            allowance = remainingAllowance,
+            commitmentLocked = false,
+            now = mondayMorning
+        )
+        assertFalse(paused.shouldEnforce)
+        assertEquals("Filtering paused", paused.reason)
+
+        val lockedGuard = ScheduleEngine.resolveEffectiveEnforcement(
+            configEnabled = false,
+            windows = listOf(studyWindow),
+            fallbackMode = "study",
+            allowance = remainingAllowance,
+            commitmentLocked = true,
+            now = mondayMorning
+        )
+        assertTrue(lockedGuard.shouldEnforce)
+        assertEquals("Commitment Lock active", lockedGuard.reason)
+    }
 }
