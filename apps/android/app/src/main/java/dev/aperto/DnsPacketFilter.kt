@@ -287,3 +287,62 @@ object DnsPacketFilter {
         buf[offset + 3] = (value and 0xFF).toByte()
     }
 }
+
+data class DnsUpstreamResolution(
+    val servers: List<String>,
+    val usingFallbackOnly: Boolean
+)
+
+/**
+ * Pure Kotlin diagnostics helpers for Android's local VPN DNS shield.
+ */
+object DnsDiagnostics {
+    fun buildUpstreamList(
+        linkDnsIps: List<String>,
+        fallbacks: List<String> = DnsPacketFilter.FALLBACK_UPSTREAM_DNS
+    ): DnsUpstreamResolution {
+        val networkServers = LinkedHashSet<String>()
+        linkDnsIps.forEach { raw ->
+            val ip = raw.trim()
+            if (ip.isNotEmpty() &&
+                ip != DnsPacketFilter.VPN_DNS_SERVER &&
+                ip != DnsPacketFilter.VPN_CLIENT_IP &&
+                ip != "127.0.0.1"
+            ) {
+                networkServers.add(ip)
+            }
+        }
+        val usingFallbackOnly = networkServers.isEmpty()
+        val combined = LinkedHashSet<String>(networkServers)
+        fallbacks.forEach { raw ->
+            val ip = raw.trim()
+            if (ip.isNotEmpty() && ip != DnsPacketFilter.VPN_DNS_SERVER) {
+                combined.add(ip)
+            }
+        }
+        return DnsUpstreamResolution(
+            servers = combined.toList(),
+            usingFallbackOnly = usingFallbackOnly
+        )
+    }
+
+    fun formatPrivateDnsWarning(
+        isPrivateDnsActive: Boolean,
+        privateDnsServerName: String?
+    ): String? {
+        if (!isPrivateDnsActive) return null
+        val host = privateDnsServerName?.trim().orEmpty()
+        val detail = if (host.isNotEmpty()) " ($host)" else ""
+        return "System Private DNS (DoT)$detail is active and can bypass UDP port 53 filtering. " +
+            "Set Private DNS to Off in Network Settings for full domain shielding."
+    }
+
+    fun formatUpstreamSummary(
+        servers: List<String>,
+        usingFallbackOnly: Boolean
+    ): String {
+        if (servers.isEmpty()) return "None"
+        val suffix = if (usingFallbackOnly) " (fallback)" else ""
+        return servers.joinToString(", ") + suffix
+    }
+}

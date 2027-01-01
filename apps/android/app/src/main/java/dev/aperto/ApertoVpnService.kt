@@ -3,6 +3,7 @@ package dev.aperto
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.VpnService
@@ -57,12 +58,77 @@ class ApertoVpnService : VpnService() {
 
         private val blockedCounter = AtomicLong(0)
         private val allowedCounter = AtomicLong(0)
+        private val upstreamFailureCounter = AtomicLong(0)
+
+        @Volatile
+        var lastBlockedDomain: String = ""
+            private set
+
+        @Volatile
+        var upstreamDnsServers: List<String> = DnsPacketFilter.FALLBACK_UPSTREAM_DNS
+            private set
+
+        @Volatile
+        var usingFallbackDnsOnly: Boolean = true
+            private set
+
+        @Volatile
+        var privateDnsActive: Boolean = false
+            private set
+
+        @Volatile
+        var privateDnsServerName: String = ""
+            private set
 
         val blockedDnsCount: Long
             get() = blockedCounter.get()
 
         val allowedDnsCount: Long
             get() = allowedCounter.get()
+
+        val upstreamFailureCount: Long
+            get() = upstreamFailureCounter.get()
+
+        data class NetworkDnsStatus(
+            val upstreamServers: List<String>,
+            val usingFallbackOnly: Boolean,
+            val privateDnsActive: Boolean,
+            val privateDnsServerName: String
+        )
+
+        fun inspectNetworkDnsStatus(context: Context): NetworkDnsStatus {
+            val linkIps = mutableListOf<String>()
+            var dotActive = false
+            var dotServer = ""
+            try {
+                val cm = context.getSystemService(ConnectivityManager::class.java)
+                val network = cm?.activeNetwork
+                val props = if (network != null) cm.getLinkProperties(network) else null
+                props?.dnsServers?.forEach { addr ->
+                    val ip = addr.hostAddress
+                    if (addr is Inet4Address && !ip.isNullOrBlank()) {
+                        linkIps.add(ip)
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && props != null) {
+                    dotActive = props.isPrivateDnsActive
+                    dotServer = props.privateDnsServerName.orEmpty()
+                }
+            } catch (_: Exception) {
+                // Safe fallback when network link properties are unavailable.
+            }
+            val resolved = DnsDiagnostics.buildUpstreamList(linkIps)
+            upstreamDnsServers = resolved.servers
+            usingFallbackDnsOnly = resolved.usingFallbackOnly
+            privateDnsActive = dotActive
+            privateDnsServerName = dotServer
+            return NetworkDnsStatus(
+                upstreamServers = resolved.servers,
+                usingFallbackOnly = resolved.usingFallbackOnly,
+                privateDnsActive = dotActive,
+                privateDnsServerName = dotServer
+            )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -76,6 +142,7 @@ class ApertoVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_RELOAD -> {
+                inspectNetworkDnsStatus(this)
                 return START_STICKY
             }
             else -> {
@@ -118,6 +185,9 @@ class ApertoVpnService : VpnService() {
         tunOutput = output
         blockedCounter.set(0)
         allowedCounter.set(0)
+        upstreamFailureCounter.set(0)
+        lastBlockedDomain = ""
+        inspectNetworkDnsStatus(this)
         loopActive = true
         isRunning = true
 
@@ -149,6 +219,7 @@ class ApertoVpnService : VpnService() {
 
             if (blocked) {
                 blockedCounter.incrementAndGet()
+                lastBlockedDomain = query.qname
                 val sinkhole = DnsPacketFilter.buildBlockedDnsResponse(query, currentPacket, useZeroIp = true)
                 writeTunPacket(sinkhole)
             } else {
@@ -200,27 +271,11 @@ class ApertoVpnService : VpnService() {
                 }
             }
         }
+        upstreamFailureCounter.incrementAndGet()
     }
 
     private fun resolveUpstreamDnsServers(): List<String> {
-        val found = mutableListOf<String>()
-        try {
-            val cm = getSystemService(ConnectivityManager::class.java)
-            val network = cm?.activeNetwork
-            val props = if (network != null) cm.getLinkProperties(network) else null
-            props?.dnsServers?.forEach { addr ->
-                val ip = addr.hostAddress
-                if (addr is Inet4Address && ip != null && ip != DnsPacketFilter.VPN_DNS_SERVER) {
-                    found.add(ip)
-                }
-            }
-        } catch (_: Exception) {
-            // Fall back to standard public resolvers when link properties are unavailable.
-        }
-        DnsPacketFilter.FALLBACK_UPSTREAM_DNS.forEach { fallback ->
-            if (!found.contains(fallback)) found.add(fallback)
-        }
-        return found
+        return inspectNetworkDnsStatus(this).upstreamServers
     }
 
     private fun writeTunPacket(packet: ByteArray) {

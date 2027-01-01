@@ -174,4 +174,38 @@ class DnsPacketFilterTest {
         val wrapped = DnsPacketFilter.wrapDnsResponseInIpv4Udp(allowedQuery, payload, payload.size)
         assertEquals(20 + 8 + payload.size, wrapped.size)
     }
+
+    @Test
+    fun buildsUpstreamDnsListFilteringLoopbackAndVirtualResolver() {
+        val resolved = DnsDiagnostics.buildUpstreamList(
+            linkDnsIps = listOf("10.89.0.2", "10.89.0.1", "127.0.0.1", " 192.168.1.1 ", "192.168.1.1", "9.9.9.9")
+        )
+        assertEquals(listOf("192.168.1.1", "9.9.9.9", "1.1.1.1", "8.8.8.8"), resolved.servers)
+        assertEquals(false, resolved.usingFallbackOnly)
+        assertEquals(
+            "192.168.1.1, 9.9.9.9, 1.1.1.1, 8.8.8.8",
+            DnsDiagnostics.formatUpstreamSummary(resolved.servers, resolved.usingFallbackOnly)
+        )
+
+        val fallbackOnly = DnsDiagnostics.buildUpstreamList(listOf("10.89.0.2", " "))
+        assertEquals(listOf("1.1.1.1", "8.8.8.8"), fallbackOnly.servers)
+        assertEquals(true, fallbackOnly.usingFallbackOnly)
+        assertEquals(
+            "1.1.1.1, 8.8.8.8 (fallback)",
+            DnsDiagnostics.formatUpstreamSummary(fallbackOnly.servers, fallbackOnly.usingFallbackOnly)
+        )
+    }
+
+    @Test
+    fun formatsPrivateDnsWarningOnlyWhenActive() {
+        assertNull(DnsDiagnostics.formatPrivateDnsWarning(false, "dns.google"))
+        val withHost = DnsDiagnostics.formatPrivateDnsWarning(true, "dns.google")
+        assertNotNull(withHost)
+        assertTrue(withHost!!.contains("dns.google"))
+        assertTrue(withHost.contains("Private DNS"))
+
+        val withoutHost = DnsDiagnostics.formatPrivateDnsWarning(true, null)
+        assertNotNull(withoutHost)
+        assertTrue(withoutHost!!.contains("UDP port 53"))
+    }
 }
