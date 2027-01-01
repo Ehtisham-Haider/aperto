@@ -264,9 +264,10 @@ object AnalyticsEngine {
             if (parts.size != 4) continue
             val date = parts[0].trim()
             if (runCatching { LocalDate.parse(date) }.isFailure) continue
-            val dns = parts[1].toLongOrNull()?.coerceAtLeast(0L) ?: continue
-            val app = parts[2].toLongOrNull()?.coerceAtLeast(0L) ?: continue
-            val surface = parts[3].toLongOrNull()?.coerceAtLeast(0L) ?: continue
+            val dns = parts[1].toLongOrNull() ?: continue
+            val app = parts[2].toLongOrNull() ?: continue
+            val surface = parts[3].toLongOrNull() ?: continue
+            if (dns < 0L || app < 0L || surface < 0L) continue
             result[date] = DailyAnalyticsBucket(
                 date = date,
                 dnsBlocked = dns,
