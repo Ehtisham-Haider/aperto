@@ -1477,10 +1477,35 @@ private fun SettingsScreen(
         Text("Settings & Privacy", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Privacy Controls", fontWeight = FontWeight.SemiBold)
+                Text("Privacy & Recovery Controls", fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Local-only mode (no telemetry)", modifier = Modifier.weight(1f))
                     Switch(checked = state.localOnlyPrivacy, onCheckedChange = { onUpdate(state.copy(localOnlyPrivacy = it)) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Resume enforcement after reboot/update", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = state.autoResumeOnBoot,
+                        enabled = !state.autoResumeOnBoot || !effectivelyLocked,
+                        onCheckedChange = { next ->
+                            if (next || !effectivelyLocked) {
+                                onUpdate(state.copy(autoResumeOnBoot = next))
+                            }
+                        }
+                    )
+                }
+                if (effectivelyLocked) {
+                    Text(
+                        "Boot auto-resume cannot be disabled while Commitment Lock is active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (state.lastBootRecoveryStatus.isNotBlank()) {
+                    Text(
+                        "Last recovery: ${state.lastBootRecoveryStatus}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
                 Text("All policy checks, goals, and blocked domain rules remain strictly on this device.")
             }

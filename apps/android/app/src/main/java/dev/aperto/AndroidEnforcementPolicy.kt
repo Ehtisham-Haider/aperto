@@ -323,3 +323,67 @@ object AndroidEnforcementPolicy {
         return (nowEpochMs - lastActionEpochMs) >= cooldownMs
     }
 }
+
+/**
+ * Pure Kotlin decision model for resuming local enforcement services after device reboot
+ * (`ACTION_BOOT_COMPLETED`) or app update (`ACTION_MY_PACKAGE_REPLACED`).
+ */
+data class BootRecoveryDecision(
+    val startVpn: Boolean,
+    val startAppMonitor: Boolean,
+    val reason: String
+)
+
+object BootRecoveryPlanner {
+    const val ACTION_BOOT_COMPLETED = "android.intent.action.BOOT_COMPLETED"
+    const val ACTION_MY_PACKAGE_REPLACED = "android.intent.action.MY_PACKAGE_REPLACED"
+
+    fun isSupportedAction(action: String?): Boolean =
+        action == ACTION_BOOT_COMPLETED || action == ACTION_MY_PACKAGE_REPLACED
+
+    fun decide(
+        action: String?,
+        autoResumeOnBoot: Boolean,
+        enforcementEnabled: Boolean,
+        effectivelyLocked: Boolean,
+        vpnPrepared: Boolean,
+        hasUsageAccess: Boolean
+    ): BootRecoveryDecision {
+        if (!isSupportedAction(action)) {
+            return BootRecoveryDecision(
+                startVpn = false,
+                startAppMonitor = false,
+                reason = "Ignored unsupported broadcast action"
+            )
+        }
+        if (!effectivelyLocked && !autoResumeOnBoot) {
+            return BootRecoveryDecision(
+                startVpn = false,
+                startAppMonitor = false,
+                reason = "Auto-resume on boot is turned off"
+            )
+        }
+        if (!effectivelyLocked && !enforcementEnabled) {
+            return BootRecoveryDecision(
+                startVpn = false,
+                startAppMonitor = false,
+                reason = "Enforcement is paused"
+            )
+        }
+        val trigger = if (action == ACTION_MY_PACKAGE_REPLACED) "update" else "reboot"
+        val startVpn = vpnPrepared
+        val startAppMonitor = hasUsageAccess
+        val lockSuffix = if (effectivelyLocked) " (Commitment Lock enforced)" else ""
+        val reason = when {
+            startVpn && startAppMonitor -> "Resumed DNS Shield & App Monitor after $trigger$lockSuffix"
+            startVpn -> "Resumed DNS Shield after $trigger (Usage Access missing)$lockSuffix"
+            startAppMonitor -> "Resumed App Monitor after $trigger (VPN consent missing)$lockSuffix"
+            else -> "No eligible service to resume after $trigger (grant VPN or Usage Access)$lockSuffix"
+        }
+        return BootRecoveryDecision(
+            startVpn = startVpn,
+            startAppMonitor = startAppMonitor,
+            reason = reason
+        )
+    }
+}

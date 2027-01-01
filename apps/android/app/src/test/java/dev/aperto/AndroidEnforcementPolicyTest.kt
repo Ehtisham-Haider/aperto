@@ -335,4 +335,96 @@ class AndroidEnforcementPolicyTest {
         assertEquals("45s ago", AccessibilityDiagnostics.formatLastEventAge(15_000L, 60_000L))
         assertEquals("5m ago", AccessibilityDiagnostics.formatLastEventAge(0L + 1_000L, 301_000L))
     }
+
+    @Test
+    fun bootRecoveryPlannerHonorsPermissionsAndCommitmentLock() {
+        assertTrue(BootRecoveryPlanner.isSupportedAction(BootRecoveryPlanner.ACTION_BOOT_COMPLETED))
+        assertTrue(BootRecoveryPlanner.isSupportedAction(BootRecoveryPlanner.ACTION_MY_PACKAGE_REPLACED))
+        assertFalse(BootRecoveryPlanner.isSupportedAction("android.intent.action.AIRPLANE_MODE"))
+        assertFalse(BootRecoveryPlanner.isSupportedAction(null))
+
+        val ignored = BootRecoveryPlanner.decide(
+            action = "android.intent.action.TIME_SET",
+            autoResumeOnBoot = true,
+            enforcementEnabled = true,
+            effectivelyLocked = true,
+            vpnPrepared = true,
+            hasUsageAccess = true
+        )
+        assertFalse(ignored.startVpn)
+        assertFalse(ignored.startAppMonitor)
+
+        val disabled = BootRecoveryPlanner.decide(
+            action = BootRecoveryPlanner.ACTION_BOOT_COMPLETED,
+            autoResumeOnBoot = false,
+            enforcementEnabled = true,
+            effectivelyLocked = false,
+            vpnPrepared = true,
+            hasUsageAccess = true
+        )
+        assertFalse(disabled.startVpn)
+        assertFalse(disabled.startAppMonitor)
+        assertTrue(disabled.reason.contains("turned off"))
+
+        val paused = BootRecoveryPlanner.decide(
+            action = BootRecoveryPlanner.ACTION_BOOT_COMPLETED,
+            autoResumeOnBoot = true,
+            enforcementEnabled = false,
+            effectivelyLocked = false,
+            vpnPrepared = true,
+            hasUsageAccess = true
+        )
+        assertFalse(paused.startVpn)
+        assertFalse(paused.startAppMonitor)
+        assertTrue(paused.reason.contains("paused"))
+
+        val lockedOverride = BootRecoveryPlanner.decide(
+            action = BootRecoveryPlanner.ACTION_MY_PACKAGE_REPLACED,
+            autoResumeOnBoot = false,
+            enforcementEnabled = false,
+            effectivelyLocked = true,
+            vpnPrepared = true,
+            hasUsageAccess = true
+        )
+        assertTrue(lockedOverride.startVpn)
+        assertTrue(lockedOverride.startAppMonitor)
+        assertTrue(lockedOverride.reason.contains("update"))
+        assertTrue(lockedOverride.reason.contains("Commitment Lock"))
+
+        val vpnOnly = BootRecoveryPlanner.decide(
+            action = BootRecoveryPlanner.ACTION_BOOT_COMPLETED,
+            autoResumeOnBoot = true,
+            enforcementEnabled = true,
+            effectivelyLocked = false,
+            vpnPrepared = true,
+            hasUsageAccess = false
+        )
+        assertTrue(vpnOnly.startVpn)
+        assertFalse(vpnOnly.startAppMonitor)
+        assertTrue(vpnOnly.reason.contains("Usage Access missing"))
+
+        val monitorOnly = BootRecoveryPlanner.decide(
+            action = BootRecoveryPlanner.ACTION_BOOT_COMPLETED,
+            autoResumeOnBoot = true,
+            enforcementEnabled = true,
+            effectivelyLocked = false,
+            vpnPrepared = false,
+            hasUsageAccess = true
+        )
+        assertFalse(monitorOnly.startVpn)
+        assertTrue(monitorOnly.startAppMonitor)
+        assertTrue(monitorOnly.reason.contains("VPN consent missing"))
+
+        val noneEligible = BootRecoveryPlanner.decide(
+            action = BootRecoveryPlanner.ACTION_BOOT_COMPLETED,
+            autoResumeOnBoot = true,
+            enforcementEnabled = true,
+            effectivelyLocked = false,
+            vpnPrepared = false,
+            hasUsageAccess = false
+        )
+        assertFalse(noneEligible.startVpn)
+        assertFalse(noneEligible.startAppMonitor)
+        assertTrue(noneEligible.reason.contains("No eligible service"))
+    }
 }
