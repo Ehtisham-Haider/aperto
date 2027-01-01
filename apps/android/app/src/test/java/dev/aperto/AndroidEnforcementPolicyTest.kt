@@ -153,4 +153,72 @@ class AndroidEnforcementPolicyTest {
         // Clock jumped backward -> do not permanently suppress enforcement.
         assertTrue(AndroidEnforcementPolicy.hasCooldownElapsed(5000L, 2000L, cooldownMs = 1500L))
     }
+
+    @Test
+    fun appPresetCatalogProvidesUniqueValidPackagesAndDisplayLabels() {
+        val packages = AndroidEnforcementPolicy.COMMON_DISTRACTING_APPS.map { it.packageName }
+        assertTrue(packages.size >= 10)
+        assertEquals(packages.size, packages.toSet().size)
+        assertTrue(packages.all { it.contains(".") && it == it.lowercase() })
+
+        assertEquals("TikTok", AndroidEnforcementPolicy.displayLabelForPackage("com.zhiliaoapp.musically"))
+        assertEquals("TikTok", AndroidEnforcementPolicy.displayLabelForPackage(" COM.ZHILIAOAPP.MUSICALLY "))
+        assertEquals("com.example.custom", AndroidEnforcementPolicy.displayLabelForPackage("com.example.custom"))
+        assertEquals("", AndroidEnforcementPolicy.displayLabelForPackage("   "))
+        assertEquals("reddit.com", AndroidEnforcementPolicy.findAppPreset("com.reddit.frontpage")?.defaultDomain)
+    }
+
+    @Test
+    fun filterAppPresetsMatchesByNamePackageDomainAndCategory() {
+        val all = AndroidEnforcementPolicy.filterAppPresets("")
+        assertEquals(AndroidEnforcementPolicy.COMMON_DISTRACTING_APPS.size, all.size)
+
+        val videoApps = AndroidEnforcementPolicy.filterAppPresets("", "video")
+        assertTrue(videoApps.any { it.displayName == "YouTube" })
+        assertTrue(videoApps.any { it.displayName == "Twitch" })
+        assertTrue(videoApps.all { it.category == "video" })
+
+        val byDomain = AndroidEnforcementPolicy.filterAppPresets("x.com")
+        assertEquals(listOf("com.twitter.android"), byDomain.map { it.packageName })
+
+        val byPackage = AndroidEnforcementPolicy.filterAppPresets("frontpage", "forum")
+        assertEquals(listOf("Reddit"), byPackage.map { it.displayName })
+
+        assertTrue(AndroidEnforcementPolicy.filterAppPresets("nonexistent-app-xyz").isEmpty())
+    }
+
+    @Test
+    fun toggleBlockedPackageEnforcesValidationAndCommitmentLock() {
+        val initial = setOf("com.zhiliaoapp.musically")
+
+        // Tightening (adding) is allowed even when locked.
+        val added = AndroidEnforcementPolicy.toggleBlockedPackage(
+            current = initial,
+            packageName = " COM.REDDIT.FRONTPAGE ",
+            effectivelyLocked = true
+        )
+        assertTrue(added.isSuccess)
+        assertEquals(setOf("com.zhiliaoapp.musically", "com.reddit.frontpage"), added.getOrThrow())
+
+        // Weakening (removing) is rejected when effectively locked.
+        val blockedRemoval = AndroidEnforcementPolicy.toggleBlockedPackage(
+            current = initial,
+            packageName = "com.zhiliaoapp.musically",
+            effectivelyLocked = true
+        )
+        assertTrue(blockedRemoval.isFailure)
+
+        // Removing is permitted when unlocked (flexible mode or temporary release).
+        val unlockedRemoval = AndroidEnforcementPolicy.toggleBlockedPackage(
+            current = initial,
+            packageName = "com.zhiliaoapp.musically",
+            effectivelyLocked = false
+        )
+        assertTrue(unlockedRemoval.isSuccess)
+        assertTrue(unlockedRemoval.getOrThrow().isEmpty())
+
+        // Invalid package names are rejected.
+        assertTrue(AndroidEnforcementPolicy.toggleBlockedPackage(initial, "not a package", false).isFailure)
+        assertTrue(AndroidEnforcementPolicy.toggleBlockedPackage(initial, "singleword", false).isFailure)
+    }
 }

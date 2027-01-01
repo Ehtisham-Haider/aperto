@@ -735,7 +735,10 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
     var domainError by remember { mutableStateOf<String?>(null) }
     var newPkg by remember { mutableStateOf("") }
     var pkgError by remember { mutableStateOf<String?>(null) }
+    var appSearch by remember { mutableStateOf("") }
+    var appCategory by remember { mutableStateOf("all") }
     val effectivelyLocked = state.isEffectivelyLocked()
+    val filteredPresets = AndroidEnforcementPolicy.filterAppPresets(appSearch, appCategory)
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -806,6 +809,89 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Blocked Apps (${state.blockedPackages.size})", fontWeight = FontWeight.SemiBold)
+                    if (effectivelyLocked) {
+                        Text(
+                            "Commitment Lock active: you can add blocks, but removals are locked.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text("Quick-Add Common Apps", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    OutlinedTextField(
+                        value = appSearch,
+                        onValueChange = { appSearch = it },
+                        label = { Text("Search app or package") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        AndroidEnforcementPolicy.APP_PRESET_CATEGORIES.forEach { cat ->
+                            FilterChip(
+                                selected = appCategory == cat,
+                                onClick = { appCategory = cat },
+                                label = { Text(cat.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                    if (filteredPresets.isEmpty()) {
+                        Text(
+                            "No preset apps match '$appSearch'. Add a custom package name below.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        filteredPresets.forEach { preset ->
+                            val isBlocked = preset.packageName.lowercase() in state.blockedPackages.map { it.trim().lowercase() }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${preset.displayName} (${preset.category.replaceFirstChar { it.uppercase() }})",
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(preset.packageName, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (isBlocked) {
+                                    if (effectivelyLocked) {
+                                        Text(
+                                            "Locked",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else {
+                                        TextButton(onClick = {
+                                            AndroidEnforcementPolicy.toggleBlockedPackage(
+                                                current = state.blockedPackages,
+                                                packageName = preset.packageName,
+                                                effectivelyLocked = effectivelyLocked
+                                            ).onSuccess { updated ->
+                                                onUpdate(state.copy(blockedPackages = updated))
+                                                pkgError = null
+                                            }.onFailure { err ->
+                                                pkgError = err.message
+                                            }
+                                        }) { Text("Unblock") }
+                                    }
+                                } else {
+                                    OutlinedButton(onClick = {
+                                        AndroidEnforcementPolicy.toggleBlockedPackage(
+                                            current = state.blockedPackages,
+                                            packageName = preset.packageName,
+                                            effectivelyLocked = effectivelyLocked
+                                        ).onSuccess { updated ->
+                                            onUpdate(state.copy(blockedPackages = updated))
+                                            pkgError = null
+                                        }.onFailure { err ->
+                                            pkgError = err.message
+                                        }
+                                    }) { Text("Block") }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    Text("Custom Package Name", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = newPkg,
@@ -834,9 +920,19 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                     pkgError?.let { err ->
                         Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
+                    if (state.blockedPackages.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Active Blocked Apps", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    }
                     state.blockedPackages.sorted().forEach { pkg ->
+                        val label = AndroidEnforcementPolicy.displayLabelForPackage(pkg)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(pkg, modifier = Modifier.weight(1f))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, fontWeight = FontWeight.Medium)
+                                if (label != pkg) {
+                                    Text(pkg, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                             if (!effectivelyLocked) {
                                 TextButton(onClick = { onUpdate(state.copy(blockedPackages = state.blockedPackages - pkg)) }) { Text("Remove") }
                             }
