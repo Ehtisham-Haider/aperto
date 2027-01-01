@@ -20,6 +20,13 @@ data class AndroidPolicySnapshot(
     val localOnlyPrivacy: Boolean = true
 )
 
+data class AndroidDomainPreset(
+    val domain: String,
+    val displayName: String,
+    val category: String,
+    val pairedPackage: String? = null
+)
+
 data class PolicyBackupImportResult(
     val snapshot: AndroidPolicySnapshot,
     val sourceSchema: String,
@@ -41,6 +48,100 @@ object PolicyBackupEngine {
     const val SCHEMA_VERSION: String = "aperto-android-policy/v1"
     private const val MAX_JSON_DEPTH = 32
     private val DOMAIN_LABEL_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+    val COMMON_DISTRACTING_DOMAINS: List<AndroidDomainPreset> = listOf(
+        AndroidDomainPreset("tiktok.com", "TikTok", "social", "com.zhiliaoapp.musically"),
+        AndroidDomainPreset("instagram.com", "Instagram", "social", "com.instagram.android"),
+        AndroidDomainPreset("x.com", "X / Twitter", "social", "com.twitter.android"),
+        AndroidDomainPreset("twitter.com", "Twitter (Legacy)", "social", "com.twitter.android"),
+        AndroidDomainPreset("facebook.com", "Facebook", "social", "com.facebook.katana"),
+        AndroidDomainPreset("snapchat.com", "Snapchat", "social", "com.snapchat.android"),
+        AndroidDomainPreset("threads.net", "Threads", "social", "com.instagram.barcelona"),
+        AndroidDomainPreset("youtube.com", "YouTube", "video", "com.google.android.youtube"),
+        AndroidDomainPreset("twitch.tv", "Twitch", "video", "tv.twitch.android.app"),
+        AndroidDomainPreset("netflix.com", "Netflix", "video", "com.netflix.mediaclient"),
+        AndroidDomainPreset("reddit.com", "Reddit", "forum", "com.reddit.frontpage"),
+        AndroidDomainPreset("news.ycombinator.com", "Hacker News", "forum", null),
+        AndroidDomainPreset("discord.com", "Discord", "chat", "com.discord")
+    )
+
+    val DOMAIN_PRESET_CATEGORIES: List<String> = listOf("all", "social", "video", "forum", "chat")
+
+    fun findDomainPreset(domain: String?): AndroidDomainPreset? {
+        val clean = normalizeDomainRule(domain.orEmpty()) ?: return null
+        return COMMON_DISTRACTING_DOMAINS.firstOrNull { it.domain.lowercase(Locale.ROOT) == clean }
+    }
+
+    fun displayLabelForDomain(domain: String?): String {
+        val raw = domain?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        return findDomainPreset(raw)?.displayName ?: (normalizeDomainRule(raw) ?: raw)
+    }
+
+    fun filterDomainPresets(query: String, category: String = "all"): List<AndroidDomainPreset> {
+        val q = query.trim().lowercase(Locale.ROOT)
+        val cat = category.trim().lowercase(Locale.ROOT).ifEmpty { "all" }
+        return COMMON_DISTRACTING_DOMAINS.filter { preset ->
+            val categoryMatch = cat == "all" || preset.category.lowercase(Locale.ROOT) == cat
+            val domain = preset.domain.lowercase(Locale.ROOT)
+            val domainMatch = if (q.contains('.')) {
+                domain == q || domain.startsWith(q) || domain.endsWith(".$q")
+            } else {
+                domain.contains(q)
+            }
+            val queryMatch = q.isEmpty() ||
+                preset.displayName.lowercase(Locale.ROOT).contains(q) ||
+                preset.category.lowercase(Locale.ROOT).contains(q) ||
+                domainMatch
+            categoryMatch && queryMatch
+        }
+    }
+
+    fun toggleBlockedDomain(
+        current: Set<String>,
+        rawDomain: String,
+        effectivelyLocked: Boolean
+    ): Result<Set<String>> {
+        val clean = normalizeDomainRule(rawDomain)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid domain (e.g. reddit.com)."))
+        val normalizedCurrent = LinkedHashSet<String>()
+        current.forEach { d -> normalizeDomainRule(d)?.let(normalizedCurrent::add) }
+        return if (clean in normalizedCurrent) {
+            if (effectivelyLocked) {
+                Result.failure(IllegalStateException("Commitment Lock is active: blocked websites cannot be removed."))
+            } else {
+                normalizedCurrent.remove(clean)
+                Result.success(normalizedCurrent)
+            }
+        } else {
+            normalizedCurrent.add(clean)
+            Result.success(normalizedCurrent)
+        }
+    }
+
+    fun missingPairedDomainsForPackages(
+        currentDomains: Set<String>,
+        blockedPackages: Set<String>
+    ): Set<String> {
+        val normalizedDomains = currentDomains.mapNotNull(::normalizeDomainRule).toSet()
+        val normalizedPkgs = blockedPackages.map { it.trim().lowercase(Locale.ROOT) }.toSet()
+        val missing = LinkedHashSet<String>()
+        COMMON_DISTRACTING_DOMAINS.forEach { preset ->
+            val paired = preset.pairedPackage?.lowercase(Locale.ROOT) ?: return@forEach
+            if (paired in normalizedPkgs && preset.domain !in normalizedDomains) {
+                missing.add(preset.domain)
+            }
+        }
+        return missing
+    }
+
+    fun blockPairedDomainsForPackages(
+        currentDomains: Set<String>,
+        blockedPackages: Set<String>
+    ): Set<String> = mergeBlockedDomains(
+        currentDomains,
+        missingPairedDomainsForPackages(currentDomains, blockedPackages)
+    )
 
     /**
      * Normalizes a user-entered domain, URL, or wildcard rule into a bare

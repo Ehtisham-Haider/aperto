@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -733,11 +734,15 @@ private fun GoalsScreen(
 private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
     var newDomain by remember { mutableStateOf("") }
     var domainError by remember { mutableStateOf<String?>(null) }
+    var domainSearch by remember { mutableStateOf("") }
+    var domainCategory by remember { mutableStateOf("all") }
     var newPkg by remember { mutableStateOf("") }
     var pkgError by remember { mutableStateOf<String?>(null) }
     var appSearch by remember { mutableStateOf("") }
     var appCategory by remember { mutableStateOf("all") }
     val effectivelyLocked = state.isEffectivelyLocked()
+    val filteredDomainPresets = PolicyBackupEngine.filterDomainPresets(domainSearch, domainCategory)
+    val missingPairedDomains = PolicyBackupEngine.missingPairedDomainsForPackages(state.blockedDomains, state.blockedPackages)
     val filteredPresets = AndroidEnforcementPolicy.filterAppPresets(appSearch, appCategory)
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -766,6 +771,108 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Blocked Websites (${state.blockedDomains.size})", fontWeight = FontWeight.SemiBold)
+                    if (effectivelyLocked) {
+                        Text(
+                            "Commitment Lock active: you can add blocked websites, but removals are locked.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (missingPairedDomains.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val updated = PolicyBackupEngine.blockPairedDomainsForPackages(
+                                    state.blockedDomains,
+                                    state.blockedPackages
+                                )
+                                onUpdate(state.copy(blockedDomains = updated))
+                                domainError = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Sync ${missingPairedDomains.size} Website${if (missingPairedDomains.size == 1) "" else "s"} from Blocked Apps")
+                        }
+                    }
+                    Text("Quick-Add Common Websites", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    OutlinedTextField(
+                        value = domainSearch,
+                        onValueChange = { domainSearch = it },
+                        label = { Text("Search website or domain") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    ) {
+                        PolicyBackupEngine.DOMAIN_PRESET_CATEGORIES.forEach { cat ->
+                            FilterChip(
+                                selected = domainCategory == cat,
+                                onClick = { domainCategory = cat },
+                                label = { Text(cat.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                    if (filteredDomainPresets.isEmpty()) {
+                        Text(
+                            "No preset websites match '$domainSearch'. Add a custom domain below.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        val normalizedBlockedDomains = state.blockedDomains.mapNotNull(PolicyBackupEngine::normalizeDomainRule).toSet()
+                        filteredDomainPresets.forEach { preset ->
+                            val isBlocked = preset.domain in normalizedBlockedDomains
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${preset.displayName} (${preset.category.replaceFirstChar { it.uppercase() }})",
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(preset.domain, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (isBlocked) {
+                                    if (effectivelyLocked) {
+                                        Text(
+                                            "Locked",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else {
+                                        TextButton(onClick = {
+                                            PolicyBackupEngine.toggleBlockedDomain(
+                                                current = state.blockedDomains,
+                                                rawDomain = preset.domain,
+                                                effectivelyLocked = effectivelyLocked
+                                            ).onSuccess { updated ->
+                                                onUpdate(state.copy(blockedDomains = updated))
+                                                domainError = null
+                                            }.onFailure { err ->
+                                                domainError = err.message
+                                            }
+                                        }) { Text("Unblock") }
+                                    }
+                                } else {
+                                    OutlinedButton(onClick = {
+                                        PolicyBackupEngine.toggleBlockedDomain(
+                                            current = state.blockedDomains,
+                                            rawDomain = preset.domain,
+                                            effectivelyLocked = effectivelyLocked
+                                        ).onSuccess { updated ->
+                                            onUpdate(state.copy(blockedDomains = updated))
+                                            domainError = null
+                                        }.onFailure { err ->
+                                            domainError = err.message
+                                        }
+                                    }) { Text("Block") }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    Text("Custom Domain or URL", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = newDomain,
@@ -782,23 +889,52 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                             val normalized = PolicyBackupEngine.normalizeDomainRule(newDomain)
                             if (normalized == null) {
                                 domainError = "Enter a valid domain (e.g. reddit.com)."
-                            } else if (normalized in state.blockedDomains) {
+                            } else if (normalized in state.blockedDomains.mapNotNull(PolicyBackupEngine::normalizeDomainRule)) {
                                 domainError = "'$normalized' is already blocked."
                             } else {
-                                onUpdate(state.copy(blockedDomains = state.blockedDomains + normalized))
-                                newDomain = ""
-                                domainError = null
+                                PolicyBackupEngine.toggleBlockedDomain(
+                                    current = state.blockedDomains,
+                                    rawDomain = normalized,
+                                    effectivelyLocked = effectivelyLocked
+                                ).onSuccess { updated ->
+                                    onUpdate(state.copy(blockedDomains = updated))
+                                    newDomain = ""
+                                    domainError = null
+                                }.onFailure { err ->
+                                    domainError = err.message
+                                }
                             }
                         }) { Text("Add") }
                     }
                     domainError?.let { err ->
                         Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
+                    if (state.blockedDomains.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Active Blocked Websites", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    }
                     state.blockedDomains.sorted().forEach { d ->
+                        val label = PolicyBackupEngine.displayLabelForDomain(d)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(d, modifier = Modifier.weight(1f))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, fontWeight = FontWeight.Medium)
+                                if (label != d) {
+                                    Text(d, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                             if (!effectivelyLocked) {
-                                TextButton(onClick = { onUpdate(state.copy(blockedDomains = state.blockedDomains - d)) }) { Text("Remove") }
+                                TextButton(onClick = {
+                                    PolicyBackupEngine.toggleBlockedDomain(
+                                        current = state.blockedDomains,
+                                        rawDomain = d,
+                                        effectivelyLocked = effectivelyLocked
+                                    ).onSuccess { updated ->
+                                        onUpdate(state.copy(blockedDomains = updated))
+                                        domainError = null
+                                    }.onFailure { err ->
+                                        domainError = err.message
+                                    }
+                                }) { Text("Remove") }
                             }
                         }
                     }
@@ -824,7 +960,10 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    ) {
                         AndroidEnforcementPolicy.APP_PRESET_CATEGORIES.forEach { cat ->
                             FilterChip(
                                 selected = appCategory == cat,
