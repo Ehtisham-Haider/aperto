@@ -47,7 +47,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ApertoApp(store: PolicyStore) {
     val context = LocalContext.current
-    var state by remember { mutableStateOf(store.load()) }
+    var state by remember {
+        val loaded = store.load()
+        val (rolled, didReset) = ScheduleEngine.rolloverAllowanceIfNeeded(loaded.toAllowanceState())
+        val initial = if (didReset || loaded.lastAllowanceResetDate != rolled.lastResetDate) {
+            loaded.withAllowanceState(rolled).also { store.save(it) }
+        } else {
+            loaded
+        }
+        mutableStateOf(initial)
+    }
     var vpnActive by remember { mutableStateOf(ApertoVpnService.isRunning) }
     var blockedDnsCount by remember { mutableLongStateOf(ApertoVpnService.blockedDnsCount) }
     var allowedDnsCount by remember { mutableLongStateOf(ApertoVpnService.allowedDnsCount) }
@@ -191,7 +200,15 @@ fun ApertoApp(store: PolicyStore) {
                     },
                     onOpenAccessibilitySettings = { openSystemSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     onConsumeAllowance = { mins ->
-                        update(state.copy(usedAllowanceMinutes = state.usedAllowanceMinutes + mins))
+                        val result = ScheduleEngine.consumeAllowance(
+                            allowance = state.toAllowanceState(),
+                            minutes = mins,
+                            windows = state.scheduleWindows,
+                            fallbackMode = state.scheduleMode
+                        )
+                        result.onSuccess { eval ->
+                            update(state.withAllowanceState(eval.allowance))
+                        }
                     }
                 )
                 1 -> GoalsScreen(state) { goals -> update(state.copy(goals = goals)) }
@@ -248,7 +265,9 @@ private fun DashboardScreen(
     onOpenAccessibilitySettings: () -> Unit,
     onConsumeAllowance: (Int) -> Unit
 ) {
-    val remaining = (state.dailyAllowanceMinutes - state.usedAllowanceMinutes).coerceAtLeast(0)
+    val scheduleEval = state.evaluateSchedule()
+    val remaining = scheduleEval.remainingMinutes
+    val effectivelyLocked = state.isEffectivelyLocked()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -268,9 +287,9 @@ private fun DashboardScreen(
                 }
                 Button(
                     onClick = { onToggleVpn(!vpnActive) },
-                    enabled = !vpnActive || !state.commitmentLocked
+                    enabled = !vpnActive || !effectivelyLocked
                 ) {
-                    Text(if (vpnActive) (if (state.commitmentLocked) "Locked Active" else "Stop Shield") else "Activate Shield")
+                    Text(if (vpnActive) (if (effectivelyLocked) "Locked Active" else "Stop Shield") else "Activate Shield")
                 }
             }
         }
@@ -295,11 +314,11 @@ private fun DashboardScreen(
                 }
                 Button(
                     onClick = { onToggleAppMonitor(!appMonitorActive) },
-                    enabled = if (appMonitorActive) !state.commitmentLocked else hasUsageAccess
+                    enabled = if (appMonitorActive) !effectivelyLocked else hasUsageAccess
                 ) {
                     Text(
                         if (appMonitorActive) {
-                            if (state.commitmentLocked) "Locked Active" else "Stop App Monitor"
+                            if (effectivelyLocked) "Locked Active" else "Stop App Monitor"
                         } else {
                             "Start App Monitor"
                         }
@@ -325,11 +344,33 @@ private fun DashboardScreen(
         }
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Schedule Mode: ${state.scheduleMode.uppercase()}", fontWeight = FontWeight.SemiBold)
-                Text("Recreation Allowance: ${state.usedAllowanceMinutes}m / ${state.dailyAllowanceMinutes}m ($remaining min left)")
+                Text(
+                    "Schedule Mode: ${scheduleEval.activeMode.uppercase()}",
+                    fontWeight = FontWeight.SemiBold
+                )
+                val activeWindow = scheduleEval.activeWindow
+                Text(
+                    if (activeWindow != null) {
+                        val windowTime = if (activeWindow.allDay) {
+                            "All day"
+                        } else {
+                            "${ScheduleEngine.formatTime(activeWindow.startHour, activeWindow.startMinute)}–${ScheduleEngine.formatTime(activeWindow.endHour, activeWindow.endMinute)}"
+                        }
+                        "Active window: ${activeWindow.name} ($windowTime)"
+                    } else {
+                        "Fallback mode • Resets daily at ${ScheduleEngine.formatTime(state.resetHour, state.resetMinute)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Recreation Allowance: ${scheduleEval.allowance.usedMinutes}m / ${scheduleEval.allowance.dailyLimitMinutes}m " +
+                        if (scheduleEval.allowanceExhausted) "(EXHAUSTED)" else "($remaining min left)",
+                    color = if (scheduleEval.allowanceExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onConsumeAllowance(15) }) { Text("+15m used") }
-                    OutlinedButton(onClick = { onConsumeAllowance(30) }) { Text("+30m used") }
+                    OutlinedButton(onClick = { onConsumeAllowance(5) }) { Text("+5m") }
+                    OutlinedButton(onClick = { onConsumeAllowance(15) }) { Text("+15m") }
+                    OutlinedButton(onClick = { onConsumeAllowance(30) }) { Text("+30m") }
                 }
             }
         }
@@ -338,8 +379,16 @@ private fun DashboardScreen(
                 Text("Active Rules Summary", fontWeight = FontWeight.SemiBold)
                 Text("Blocked domains: ${state.blockedDomains.size}")
                 Text("Blocked apps: ${state.blockedPackages.size}")
+                Text("Schedule windows: ${state.scheduleWindows.count { it.enabled }} active / ${state.scheduleWindows.size} total")
                 Text("Goals tracked: ${state.goals.size}")
-                Text("Commitment Lock: ${if (state.commitmentLocked) "ACTIVE (${state.commitmentName})" else "Flexible Mode"}")
+                Text(
+                    "Commitment Lock: " + when {
+                        effectivelyLocked -> "ACTIVE (${state.commitmentName})"
+                        state.commitmentLocked && state.temporaryReleaseUntilIso.isNotBlank() ->
+                            "TEMP RELEASE (until ${state.temporaryReleaseUntilIso})"
+                        else -> "Flexible Mode"
+                    }
+                )
             }
         }
     }
@@ -397,6 +446,7 @@ private fun GoalsScreen(state: AndroidAppState, onSaveGoals: (List<AndroidGoal>)
 private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
     var newDomain by remember { mutableStateOf("") }
     var newPkg by remember { mutableStateOf("") }
+    val effectivelyLocked = state.isEffectivelyLocked()
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -407,15 +457,15 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                     Text("Selective Content Filters", fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Block YouTube Shorts URLs", modifier = Modifier.weight(1f))
-                        Switch(checked = state.blockYouTubeShorts, enabled = !state.commitmentLocked, onCheckedChange = { onUpdate(state.copy(blockYouTubeShorts = it)) })
+                        Switch(checked = state.blockYouTubeShorts, enabled = !effectivelyLocked || !state.blockYouTubeShorts, onCheckedChange = { onUpdate(state.copy(blockYouTubeShorts = it)) })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Block Instagram Reels URLs", modifier = Modifier.weight(1f))
-                        Switch(checked = state.blockInstagramReels, enabled = !state.commitmentLocked, onCheckedChange = { onUpdate(state.copy(blockInstagramReels = it)) })
+                        Switch(checked = state.blockInstagramReels, enabled = !effectivelyLocked || !state.blockInstagramReels, onCheckedChange = { onUpdate(state.copy(blockInstagramReels = it)) })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Block Instagram Explore", modifier = Modifier.weight(1f))
-                        Switch(checked = state.blockInstagramExplore, enabled = !state.commitmentLocked, onCheckedChange = { onUpdate(state.copy(blockInstagramExplore = it)) })
+                        Switch(checked = state.blockInstagramExplore, enabled = !effectivelyLocked || !state.blockInstagramExplore, onCheckedChange = { onUpdate(state.copy(blockInstagramExplore = it)) })
                     }
                 }
             }
@@ -437,7 +487,7 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                     state.blockedDomains.sorted().forEach { d ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(d, modifier = Modifier.weight(1f))
-                            if (!state.commitmentLocked) {
+                            if (!effectivelyLocked) {
                                 TextButton(onClick = { onUpdate(state.copy(blockedDomains = state.blockedDomains - d)) }) { Text("Remove") }
                             }
                         }
@@ -462,7 +512,7 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
                     state.blockedPackages.sorted().forEach { pkg ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(pkg, modifier = Modifier.weight(1f))
-                            if (!state.commitmentLocked) {
+                            if (!effectivelyLocked) {
                                 TextButton(onClick = { onUpdate(state.copy(blockedPackages = state.blockedPackages - pkg)) }) { Text("Remove") }
                             }
                         }
@@ -596,7 +646,22 @@ private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppSt
 
 @Composable
 private fun SettingsScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val effectivelyLocked = state.isEffectivelyLocked()
+    var windowName by remember { mutableStateOf("") }
+    var windowMode by remember { mutableStateOf("study") }
+    var windowStartHour by remember { mutableIntStateOf(9) }
+    var windowEndHour by remember { mutableIntStateOf(17) }
+    var windowAllDay by remember { mutableStateOf(false) }
+    var windowDays by remember { mutableStateOf(setOf(1, 2, 3, 4, 5)) }
+    val dayLabels = listOf(1 to "M", 2 to "T", 3 to "W", 4 to "T", 5 to "F", 6 to "S", 7 to "S")
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text("Settings & Privacy", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -610,11 +675,15 @@ private fun SettingsScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -
         }
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Schedule Mode", fontWeight = FontWeight.SemiBold)
+                Text("Fallback Schedule & Daily Budget", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("study", "work", "recreation").forEach { mode ->
+                        val isWeakening = effectivelyLocked &&
+                            ScheduleEngine.normalizeMode(state.scheduleMode) != "recreation" &&
+                            mode == "recreation"
                         FilterChip(
                             selected = state.scheduleMode == mode,
+                            enabled = !isWeakening,
                             onClick = { onUpdate(state.copy(scheduleMode = mode)) },
                             label = { Text(mode.replaceFirstChar { it.uppercase() }) }
                         )
@@ -623,7 +692,124 @@ private fun SettingsScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -
                 Text("Daily Recreation Limit: ${state.dailyAllowanceMinutes} minutes")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { onUpdate(state.copy(dailyAllowanceMinutes = (state.dailyAllowanceMinutes - 15).coerceAtLeast(15))) }) { Text("-15m") }
-                    OutlinedButton(enabled = !state.commitmentLocked, onClick = { onUpdate(state.copy(dailyAllowanceMinutes = (state.dailyAllowanceMinutes + 15).coerceAtMost(360))) }) { Text("+15m") }
+                    OutlinedButton(enabled = !effectivelyLocked, onClick = { onUpdate(state.copy(dailyAllowanceMinutes = (state.dailyAllowanceMinutes + 15).coerceAtMost(360))) }) { Text("+15m") }
+                }
+                HorizontalDivider()
+                Text("Daily Allowance Reset: ${ScheduleEngine.formatTime(state.resetHour, state.resetMinute)}")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onUpdate(state.copy(resetHour = (state.resetHour + 23) % 24, resetMinute = 0)) }) { Text("-1h") }
+                    OutlinedButton(onClick = { onUpdate(state.copy(resetHour = (state.resetHour + 1) % 24, resetMinute = 0)) }) { Text("+1h") }
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Schedule Windows (${state.scheduleWindows.size})", fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = windowName,
+                    onValueChange = { windowName = it },
+                    label = { Text("Window name (e.g. Morning Study)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("study", "work", "recreation").forEach { mode ->
+                        FilterChip(
+                            selected = windowMode == mode,
+                            onClick = { windowMode = mode },
+                            label = { Text(mode.replaceFirstChar { it.uppercase() }) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("All day", modifier = Modifier.weight(1f))
+                    Switch(checked = windowAllDay, onCheckedChange = { windowAllDay = it })
+                }
+                if (!windowAllDay) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Start ${ScheduleEngine.formatTime(windowStartHour, 0)}")
+                        OutlinedButton(onClick = { windowStartHour = (windowStartHour + 23) % 24 }) { Text("-") }
+                        OutlinedButton(onClick = { windowStartHour = (windowStartHour + 1) % 24 }) { Text("+") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("End   ${ScheduleEngine.formatTime(windowEndHour, 0)}")
+                        OutlinedButton(onClick = { windowEndHour = (windowEndHour + 23) % 24 }) { Text("-") }
+                        OutlinedButton(onClick = { windowEndHour = (windowEndHour + 1) % 24 }) { Text("+") }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    dayLabels.forEach { (isoDay, label) ->
+                        val selected = isoDay in windowDays
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                windowDays = if (selected && windowDays.size > 1) {
+                                    windowDays - isoDay
+                                } else {
+                                    windowDays + isoDay
+                                }
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        val newWindow = AndroidScheduleWindow(
+                            id = "win-${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                            name = windowName.trim().ifEmpty { "${windowMode.replaceFirstChar { it.uppercase() }} Window" },
+                            mode = windowMode,
+                            daysOfWeek = windowDays,
+                            startHour = windowStartHour,
+                            startMinute = 0,
+                            endHour = windowEndHour,
+                            endMinute = 0,
+                            allDay = windowAllDay,
+                            enabled = true
+                        )
+                        onUpdate(state.copy(scheduleWindows = state.scheduleWindows + newWindow))
+                        windowName = ""
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Add Schedule Window") }
+
+                if (state.scheduleWindows.isNotEmpty()) {
+                    HorizontalDivider()
+                    state.scheduleWindows.forEach { w ->
+                        val isLockedFocus = effectivelyLocked && w.enabled && ScheduleEngine.normalizeMode(w.mode) != "recreation"
+                        val timeText = if (w.allDay) {
+                            "All day"
+                        } else {
+                            "${ScheduleEngine.formatTime(w.startHour, w.startMinute)}–${ScheduleEngine.formatTime(w.endHour, w.endMinute)}"
+                        }
+                        val daysText = dayLabels.filter { it.first in w.daysOfWeek }.joinToString("") { it.second }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${w.name} (${w.mode.uppercase()})", fontWeight = FontWeight.Medium)
+                                Text("$daysText • $timeText", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(
+                                checked = w.enabled,
+                                enabled = !isLockedFocus,
+                                onCheckedChange = { enabled ->
+                                    val updated = state.scheduleWindows.map { if (it.id == w.id) it.copy(enabled = enabled) else it }
+                                    onUpdate(state.copy(scheduleWindows = updated))
+                                }
+                            )
+                            if (!isLockedFocus) {
+                                IconButton(
+                                    onClick = {
+                                        onUpdate(state.copy(scheduleWindows = state.scheduleWindows.filterNot { it.id == w.id }))
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete window")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -2,6 +2,7 @@ package dev.aperto
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.time.LocalDateTime
 
 data class AndroidGoal(
     val id: String,
@@ -20,6 +21,10 @@ data class AndroidAppState(
     val scheduleMode: String = "study",
     val dailyAllowanceMinutes: Int = 120,
     val usedAllowanceMinutes: Int = 0,
+    val resetHour: Int = 4,
+    val resetMinute: Int = 0,
+    val lastAllowanceResetDate: String = "",
+    val scheduleWindows: List<AndroidScheduleWindow> = emptyList(),
     val commitmentLocked: Boolean = false,
     val commitmentId: String = "",
     val commitmentName: String = "",
@@ -47,6 +52,30 @@ data class AndroidAppState(
         temporaryReleaseUntilIso = temporaryReleaseUntilIso,
         usedNonces = usedNonces
     )
+
+    fun toAllowanceState(): AndroidAllowanceState = AndroidAllowanceState(
+        dailyLimitMinutes = dailyAllowanceMinutes,
+        usedMinutes = usedAllowanceMinutes,
+        resetHour = resetHour,
+        resetMinute = resetMinute,
+        lastResetDate = lastAllowanceResetDate
+    )
+
+    fun withAllowanceState(allowance: AndroidAllowanceState): AndroidAppState = copy(
+        dailyAllowanceMinutes = allowance.dailyLimitMinutes,
+        usedAllowanceMinutes = allowance.usedMinutes,
+        resetHour = allowance.resetHour,
+        resetMinute = allowance.resetMinute,
+        lastAllowanceResetDate = allowance.lastResetDate
+    )
+
+    fun evaluateSchedule(now: LocalDateTime = LocalDateTime.now()): ScheduleEvaluation =
+        ScheduleEngine.evaluateSchedule(
+            windows = scheduleWindows,
+            fallbackMode = scheduleMode,
+            allowance = toAllowanceState(),
+            now = now
+        )
 
     fun isEffectivelyLocked(): Boolean = CommitmentLockVerifier.isEffectivelyLocked(toCommitmentLockState())
 }
@@ -84,6 +113,12 @@ class PolicyStore(context: Context) {
             scheduleMode = prefs.getString("schedule_mode", "study") ?: "study",
             dailyAllowanceMinutes = prefs.getInt("allowance_limit", 120),
             usedAllowanceMinutes = prefs.getInt("allowance_used", 0),
+            resetHour = prefs.getInt("allowance_reset_hour", 4).coerceIn(0, 23),
+            resetMinute = prefs.getInt("allowance_reset_minute", 0).coerceIn(0, 59),
+            lastAllowanceResetDate = prefs.getString("allowance_last_reset_date", "") ?: "",
+            scheduleWindows = ScheduleEngine.deserializeWindows(
+                prefs.getStringSet("schedule_windows", emptySet()).orEmpty()
+            ),
             commitmentLocked = prefs.getBoolean("commitment_locked", false),
             commitmentId = prefs.getString("commitment_id", "") ?: "",
             commitmentName = prefs.getString("commitment_name", "") ?: "",
@@ -113,6 +148,10 @@ class PolicyStore(context: Context) {
             .putString("schedule_mode", state.scheduleMode)
             .putInt("allowance_limit", state.dailyAllowanceMinutes)
             .putInt("allowance_used", state.usedAllowanceMinutes)
+            .putInt("allowance_reset_hour", state.resetHour.coerceIn(0, 23))
+            .putInt("allowance_reset_minute", state.resetMinute.coerceIn(0, 59))
+            .putString("allowance_last_reset_date", state.lastAllowanceResetDate)
+            .putStringSet("schedule_windows", ScheduleEngine.serializeWindows(state.scheduleWindows))
             .putBoolean("commitment_locked", state.commitmentLocked)
             .putString("commitment_id", state.commitmentId)
             .putString("commitment_name", state.commitmentName)
