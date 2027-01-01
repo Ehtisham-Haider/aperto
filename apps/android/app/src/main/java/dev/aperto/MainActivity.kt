@@ -73,8 +73,16 @@ fun ApertoApp(store: PolicyStore) {
     var blockedAppLaunches by remember { mutableLongStateOf(AppBlockMonitorService.blockedAppLaunches) }
     var lastBlockedPackage by remember { mutableStateOf(AppBlockMonitorService.lastBlockedPackage) }
     var accessibilityActive by remember { mutableStateOf(ApertoAccessibilityService.isConnected) }
+    var accessibilityEnabledInSettings by remember { mutableStateOf(ApertoAccessibilityService.isServiceEnabledInSettings(context)) }
     var blockedSurfacesCount by remember { mutableLongStateOf(ApertoAccessibilityService.blockedSurfacesCount) }
+    var eventsInspectedCount by remember { mutableLongStateOf(ApertoAccessibilityService.eventsInspectedCount) }
+    var youtubeShortsBlockedCount by remember { mutableLongStateOf(ApertoAccessibilityService.youtubeShortsBlockedCount) }
+    var instagramReelsBlockedCount by remember { mutableLongStateOf(ApertoAccessibilityService.instagramReelsBlockedCount) }
+    var instagramExploreBlockedCount by remember { mutableLongStateOf(ApertoAccessibilityService.instagramExploreBlockedCount) }
     var lastBlockedSurface by remember { mutableStateOf(ApertoAccessibilityService.lastBlockedSurface) }
+    var lastMatchedSignalKind by remember { mutableStateOf(ApertoAccessibilityService.lastMatchedSignalKind) }
+    var lastInspectedPackage by remember { mutableStateOf(ApertoAccessibilityService.lastInspectedPackage) }
+    var lastAccessibilityEventEpochMs by remember { mutableLongStateOf(ApertoAccessibilityService.lastEventEpochMs) }
     var tab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(tab) {
@@ -99,8 +107,16 @@ fun ApertoApp(store: PolicyStore) {
             blockedAppLaunches = AppBlockMonitorService.blockedAppLaunches
             lastBlockedPackage = AppBlockMonitorService.lastBlockedPackage
             accessibilityActive = ApertoAccessibilityService.isConnected
+            accessibilityEnabledInSettings = ApertoAccessibilityService.isServiceEnabledInSettings(context)
             blockedSurfacesCount = ApertoAccessibilityService.blockedSurfacesCount
+            eventsInspectedCount = ApertoAccessibilityService.eventsInspectedCount
+            youtubeShortsBlockedCount = ApertoAccessibilityService.youtubeShortsBlockedCount
+            instagramReelsBlockedCount = ApertoAccessibilityService.instagramReelsBlockedCount
+            instagramExploreBlockedCount = ApertoAccessibilityService.instagramExploreBlockedCount
             lastBlockedSurface = ApertoAccessibilityService.lastBlockedSurface
+            lastMatchedSignalKind = ApertoAccessibilityService.lastMatchedSignalKind
+            lastInspectedPackage = ApertoAccessibilityService.lastInspectedPackage
+            lastAccessibilityEventEpochMs = ApertoAccessibilityService.lastEventEpochMs
             kotlinx.coroutines.delay(1000L)
         }
     }
@@ -209,8 +225,16 @@ fun ApertoApp(store: PolicyStore) {
                     blockedAppLaunches = blockedAppLaunches,
                     lastBlockedPackage = lastBlockedPackage,
                     accessibilityActive = accessibilityActive,
+                    accessibilityEnabledInSettings = accessibilityEnabledInSettings,
                     blockedSurfacesCount = blockedSurfacesCount,
+                    eventsInspectedCount = eventsInspectedCount,
+                    youtubeShortsBlockedCount = youtubeShortsBlockedCount,
+                    instagramReelsBlockedCount = instagramReelsBlockedCount,
+                    instagramExploreBlockedCount = instagramExploreBlockedCount,
                     lastBlockedSurface = lastBlockedSurface,
+                    lastMatchedSignalKind = lastMatchedSignalKind,
+                    lastInspectedPackage = lastInspectedPackage,
+                    lastAccessibilityEventEpochMs = lastAccessibilityEventEpochMs,
                     onToggleVpn = ::toggleVpn,
                     onToggleAppMonitor = ::toggleAppMonitor,
                     onOpenUsageSettings = { openSystemSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
@@ -317,8 +341,16 @@ private fun DashboardScreen(
     blockedAppLaunches: Long,
     lastBlockedPackage: String,
     accessibilityActive: Boolean,
+    accessibilityEnabledInSettings: Boolean,
     blockedSurfacesCount: Long,
+    eventsInspectedCount: Long,
+    youtubeShortsBlockedCount: Long,
+    instagramReelsBlockedCount: Long,
+    instagramExploreBlockedCount: Long,
     lastBlockedSurface: String,
+    lastMatchedSignalKind: SurfaceMatchKind,
+    lastInspectedPackage: String,
+    lastAccessibilityEventEpochMs: Long,
     onToggleVpn: (Boolean) -> Unit,
     onToggleAppMonitor: (Boolean) -> Unit,
     onOpenUsageSettings: () -> Unit,
@@ -424,16 +456,63 @@ private fun DashboardScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Selective Shorts/Reels Filter (Optional)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                val statusLabel = AccessibilityDiagnostics.formatStatusLabel(accessibilityActive, accessibilityEnabledInSettings)
+                val activeFilters = AccessibilityDiagnostics.formatActiveProtections(state.toPolicyConfig())
                 Text(
-                    if (accessibilityActive) {
-                        "Connected — $blockedSurfacesCount surface exit(s)${if (lastBlockedSurface.isNotBlank()) " (last: $lastBlockedSurface)" else ""}."
+                    "Status: $statusLabel • Scoped to YouTube & Instagram only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (!accessibilityActive && accessibilityEnabledInSettings) {
+                        MaterialTheme.colorScheme.error
                     } else {
-                        "Not enabled — optional AccessibilityService scoped strictly to YouTube & Instagram."
-                    },
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                )
+                Text(
+                    "Active protections: $activeFilters",
                     style = MaterialTheme.typography.bodySmall
                 )
+                if (accessibilityActive || blockedSurfacesCount > 0L || eventsInspectedCount > 0L) {
+                    val lastAge = AccessibilityDiagnostics.formatLastEventAge(
+                        lastEventEpochMs = lastAccessibilityEventEpochMs,
+                        nowEpochMs = System.currentTimeMillis()
+                    )
+                    val lastAppLabel = if (lastInspectedPackage.isNotBlank()) {
+                        " (${AndroidEnforcementPolicy.displayLabelForPackage(lastInspectedPackage)})"
+                    } else {
+                        ""
+                    }
+                    Text(
+                        "Events inspected: $eventsInspectedCount$lastAppLabel • Last event: $lastAge",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Surface exits ($blockedSurfacesCount total): " +
+                            AccessibilityDiagnostics.formatSurfaceBreakdown(
+                                youtubeShortsBlockedCount,
+                                instagramReelsBlockedCount,
+                                instagramExploreBlockedCount
+                            ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    val lastBlockedSummary = AccessibilityDiagnostics.formatLastBlockedSummary(
+                        lastBlockedSurface,
+                        lastMatchedSignalKind
+                    )
+                    if (lastBlockedSummary.isNotBlank()) {
+                        Text(
+                            "Last blocked surface: $lastBlockedSummary",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
                 OutlinedButton(onClick = onOpenAccessibilitySettings) {
-                    Text(if (accessibilityActive) "Accessibility Settings" else "Enable Optional Filter")
+                    Text(
+                        when {
+                            accessibilityActive -> "Accessibility Settings"
+                            accessibilityEnabledInSettings -> "Reconnect Accessibility Service"
+                            else -> "Enable Optional Filter"
+                        }
+                    )
                 }
             }
         }

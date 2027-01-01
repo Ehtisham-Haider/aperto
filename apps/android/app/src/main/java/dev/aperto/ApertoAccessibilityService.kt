@@ -1,7 +1,9 @@
 package dev.aperto
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.atomic.AtomicLong
@@ -38,10 +40,54 @@ class ApertoAccessibilityService : AccessibilityService() {
         var lastBlockedSurface: String = ""
             private set
 
+        @Volatile
+        var lastMatchedSignalKind: SurfaceMatchKind = SurfaceMatchKind.NONE
+            private set
+
+        @Volatile
+        var lastInspectedPackage: String = ""
+            private set
+
+        @Volatile
+        var lastEventEpochMs: Long = 0L
+            private set
+
         private val blockedSurfaceCounter = AtomicLong(0)
+        private val eventsInspectedCounter = AtomicLong(0)
+        private val youtubeShortsCounter = AtomicLong(0)
+        private val instagramReelsCounter = AtomicLong(0)
+        private val instagramExploreCounter = AtomicLong(0)
 
         val blockedSurfacesCount: Long
             get() = blockedSurfaceCounter.get()
+
+        val eventsInspectedCount: Long
+            get() = eventsInspectedCounter.get()
+
+        val youtubeShortsBlockedCount: Long
+            get() = youtubeShortsCounter.get()
+
+        val instagramReelsBlockedCount: Long
+            get() = instagramReelsCounter.get()
+
+        val instagramExploreBlockedCount: Long
+            get() = instagramExploreCounter.get()
+
+        fun isServiceEnabledInSettings(context: Context): Boolean {
+            return try {
+                val enabled = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                )
+                AccessibilityDiagnostics.isEnabledInSettingsList(
+                    enabledServicesSetting = enabled,
+                    packageName = context.packageName,
+                    serviceClassName = ApertoAccessibilityService::class.java.name
+                )
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     override fun onServiceConnected() {
@@ -57,6 +103,9 @@ class ApertoAccessibilityService : AccessibilityService() {
         }
 
         val now = System.currentTimeMillis()
+        eventsInspectedCounter.incrementAndGet()
+        lastInspectedPackage = pkg
+        lastEventEpochMs = now
         refreshPolicyIfNeeded(now, force = false)
         if (!cachedConfig.enabled) return
         if (!AndroidEnforcementPolicy.hasCooldownElapsed(lastActionEpochMs, now)) return
@@ -72,7 +121,7 @@ class ApertoAccessibilityService : AccessibilityService() {
             recycleLegacy(root)
         }
 
-        val reason = AndroidEnforcementPolicy.evaluateAccessibilitySurface(
+        val eval = AndroidEnforcementPolicy.evaluateAccessibilitySurfaceDetailed(
             AccessibilitySurfaceSignal(
                 packageName = pkg,
                 viewIds = viewIds,
@@ -80,12 +129,20 @@ class ApertoAccessibilityService : AccessibilityService() {
             ),
             cachedConfig
         )
+        val reason = eval.reason
 
         if (reason == SurfaceBlockReason.NONE) return
 
         lastActionEpochMs = now
         lastBlockedSurface = reason.label
+        lastMatchedSignalKind = eval.matchKind
         blockedSurfaceCounter.incrementAndGet()
+        when (reason) {
+            SurfaceBlockReason.YOUTUBE_SHORTS -> youtubeShortsCounter.incrementAndGet()
+            SurfaceBlockReason.INSTAGRAM_REELS -> instagramReelsCounter.incrementAndGet()
+            SurfaceBlockReason.INSTAGRAM_EXPLORE -> instagramExploreCounter.incrementAndGet()
+            SurfaceBlockReason.NONE -> Unit
+        }
 
         performGlobalAction(GLOBAL_ACTION_BACK)
         val effectivelyLocked = CommitmentLockVerifier.isEffectivelyLocked(cachedLockState)

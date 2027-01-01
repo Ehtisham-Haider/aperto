@@ -19,6 +19,97 @@ enum class SurfaceBlockReason(val label: String) {
     INSTAGRAM_EXPLORE("Instagram Explore")
 }
 
+enum class SurfaceMatchKind(val label: String) {
+    NONE(""),
+    VIEW_ID("view ID"),
+    DESCRIPTION("accessibility label")
+}
+
+data class SurfaceEvaluationResult(
+    val reason: SurfaceBlockReason,
+    val matchKind: SurfaceMatchKind = SurfaceMatchKind.NONE
+)
+
+/**
+ * Pure Kotlin formatting and settings-parsing helpers for optional YouTube/Instagram
+ * AccessibilityService diagnostics. Never stores or exposes screen text.
+ */
+object AccessibilityDiagnostics {
+    fun isEnabledInSettingsList(
+        enabledServicesSetting: String?,
+        packageName: String,
+        serviceClassName: String
+    ): Boolean {
+        val raw = enabledServicesSetting?.trim().orEmpty()
+        val pkg = packageName.trim().lowercase()
+        val cls = serviceClassName.trim().lowercase()
+        if (raw.isEmpty() || pkg.isEmpty() || cls.isEmpty()) return false
+
+        val fullComponent = "$pkg/$cls"
+        val shortComponent = if (cls.startsWith("$pkg.")) {
+            "$pkg/${cls.removePrefix(pkg)}"
+        } else {
+            ""
+        }
+
+        return raw.split(':')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .any { entry -> entry == fullComponent || (shortComponent.isNotEmpty() && entry == shortComponent) }
+    }
+
+    fun formatStatusLabel(isConnected: Boolean, isEnabledInSettings: Boolean): String = when {
+        isConnected -> "Connected"
+        isEnabledInSettings -> "Enabled (awaiting reconnect)"
+        else -> "Not enabled"
+    }
+
+    fun formatActiveProtections(config: AndroidPolicyConfig): String {
+        if (!config.enabled) return "Enforcement paused"
+        val active = buildList {
+            if (config.blockYouTubeShorts) add("YouTube Shorts")
+            if (config.blockInstagramReels) add("Instagram Reels")
+            if (config.blockInstagramExplore) add("Instagram Explore")
+        }
+        return if (active.isEmpty()) "None selected" else active.joinToString(" • ")
+    }
+
+    fun formatSurfaceBreakdown(
+        shortsBlocked: Long,
+        reelsBlocked: Long,
+        exploreBlocked: Long
+    ): String {
+        val s = shortsBlocked.coerceAtLeast(0L)
+        val r = reelsBlocked.coerceAtLeast(0L)
+        val e = exploreBlocked.coerceAtLeast(0L)
+        return "Shorts: $s • Reels: $r • Explore: $e"
+    }
+
+    fun formatLastBlockedSummary(
+        lastBlockedSurface: String,
+        lastMatchKind: SurfaceMatchKind
+    ): String {
+        val surface = lastBlockedSurface.trim()
+        if (surface.isEmpty()) return ""
+        return if (lastMatchKind != SurfaceMatchKind.NONE) {
+            "$surface (via ${lastMatchKind.label})"
+        } else {
+            surface
+        }
+    }
+
+    fun formatLastEventAge(lastEventEpochMs: Long, nowEpochMs: Long): String {
+        if (lastEventEpochMs <= 0L || nowEpochMs < lastEventEpochMs) return "no events yet"
+        val seconds = (nowEpochMs - lastEventEpochMs) / 1000L
+        return when {
+            seconds < 5L -> "just now"
+            seconds < 60L -> "${seconds}s ago"
+            seconds < 3600L -> "${seconds / 60L}m ago"
+            else -> "${seconds / 3600L}h ago"
+        }
+    }
+}
+
 data class AndroidAppPreset(
     val packageName: String,
     val displayName: String,
@@ -169,38 +260,57 @@ object AndroidEnforcementPolicy {
     fun evaluateAccessibilitySurface(
         signal: AccessibilitySurfaceSignal,
         config: AndroidPolicyConfig
-    ): SurfaceBlockReason {
-        if (!config.enabled) return SurfaceBlockReason.NONE
+    ): SurfaceBlockReason = evaluateAccessibilitySurfaceDetailed(signal, config).reason
+
+    fun evaluateAccessibilitySurfaceDetailed(
+        signal: AccessibilitySurfaceSignal,
+        config: AndroidPolicyConfig
+    ): SurfaceEvaluationResult {
+        if (!config.enabled) return SurfaceEvaluationResult(SurfaceBlockReason.NONE)
         val pkg = signal.packageName.trim().lowercase()
         val ids = signal.viewIds.map { it.lowercase() }
         val descs = signal.contentDescriptions.map { it.lowercase() }
 
         return when (pkg) {
             YOUTUBE_PACKAGE -> {
-                if (!config.blockYouTubeShorts) return SurfaceBlockReason.NONE
+                if (!config.blockYouTubeShorts) return SurfaceEvaluationResult(SurfaceBlockReason.NONE)
                 val matchedViewId = ids.any { id -> YOUTUBE_SHORTS_VIEW_IDS.any { marker -> id.contains(marker) } }
+                if (matchedViewId) {
+                    return SurfaceEvaluationResult(SurfaceBlockReason.YOUTUBE_SHORTS, SurfaceMatchKind.VIEW_ID)
+                }
                 val matchedDesc = descs.any { desc -> YOUTUBE_SHORTS_DESCRIPTIONS.any { marker -> desc.contains(marker) } }
-                if (matchedViewId || matchedDesc) SurfaceBlockReason.YOUTUBE_SHORTS else SurfaceBlockReason.NONE
+                if (matchedDesc) {
+                    SurfaceEvaluationResult(SurfaceBlockReason.YOUTUBE_SHORTS, SurfaceMatchKind.DESCRIPTION)
+                } else {
+                    SurfaceEvaluationResult(SurfaceBlockReason.NONE)
+                }
             }
             INSTAGRAM_PACKAGE -> {
                 // Always keep Instagram Direct Messages open and uninterrupted.
                 val inDirectMessages = ids.any { id -> INSTAGRAM_SAFE_DM_VIEW_IDS.any { marker -> id.contains(marker) } }
-                if (inDirectMessages) return SurfaceBlockReason.NONE
+                if (inDirectMessages) return SurfaceEvaluationResult(SurfaceBlockReason.NONE)
 
                 if (config.blockInstagramReels) {
                     val matchedReelId = ids.any { id -> INSTAGRAM_REELS_VIEW_IDS.any { marker -> id.contains(marker) } }
+                    if (matchedReelId) {
+                        return SurfaceEvaluationResult(SurfaceBlockReason.INSTAGRAM_REELS, SurfaceMatchKind.VIEW_ID)
+                    }
                     val matchedReelDesc = descs.any { desc -> INSTAGRAM_REELS_DESCRIPTIONS.any { marker -> desc.contains(marker) } }
-                    if (matchedReelId || matchedReelDesc) return SurfaceBlockReason.INSTAGRAM_REELS
+                    if (matchedReelDesc) {
+                        return SurfaceEvaluationResult(SurfaceBlockReason.INSTAGRAM_REELS, SurfaceMatchKind.DESCRIPTION)
+                    }
                 }
 
                 if (config.blockInstagramExplore) {
                     val matchedExploreId = ids.any { id -> INSTAGRAM_EXPLORE_VIEW_IDS.any { marker -> id.contains(marker) } }
-                    if (matchedExploreId) return SurfaceBlockReason.INSTAGRAM_EXPLORE
+                    if (matchedExploreId) {
+                        return SurfaceEvaluationResult(SurfaceBlockReason.INSTAGRAM_EXPLORE, SurfaceMatchKind.VIEW_ID)
+                    }
                 }
 
-                SurfaceBlockReason.NONE
+                SurfaceEvaluationResult(SurfaceBlockReason.NONE)
             }
-            else -> SurfaceBlockReason.NONE
+            else -> SurfaceEvaluationResult(SurfaceBlockReason.NONE)
         }
     }
 
