@@ -223,11 +223,40 @@ data class ReleaseVerificationResult(
     val updatedState: CommitmentLockState
 )
 
+enum class CommitmentLockPhase {
+    UNLOCKED,
+    ACTIVE,
+    TEMPORARY_RELEASE,
+    EXPIRED
+}
+
+data class CommitmentDurationOption(
+    val key: String,
+    val label: String,
+    val hours: Long?
+)
+
+data class CommitmentLockStatus(
+    val phase: CommitmentLockPhase,
+    val effectivelyLocked: Boolean,
+    val remainingText: String?,
+    val summary: String
+)
+
 /**
  * Cross-platform Commitment Lock token verifier matching `@aperto/core` and `crates/aperto-core`.
  * Enforces: commitment ID binding, Ed25519 signature validity, expiry, and single-use nonce replay protection.
  */
 object CommitmentLockVerifier {
+    val DURATION_OPTIONS: List<CommitmentDurationOption> = listOf(
+        CommitmentDurationOption("1h", "1 hour", 1L),
+        CommitmentDurationOption("24h", "24 hours", 24L),
+        CommitmentDurationOption("3d", "3 days", 72L),
+        CommitmentDurationOption("7d", "7 days", 168L),
+        CommitmentDurationOption("14d", "14 days", 336L),
+        CommitmentDurationOption("30d", "30 days", 720L),
+        CommitmentDurationOption("indefinite", "No expiry (key)", null)
+    )
 
     fun isValidPublicKeyHex(rawHex: String): Boolean {
         val bytes = decodeHex(rawHex.trim()) ?: return false
@@ -249,6 +278,133 @@ object CommitmentLockVerifier {
             }
         }
         return true
+    }
+
+    fun isExpired(state: CommitmentLockState, now: Instant = Instant.now()): Boolean {
+        if (!state.active || state.endsAtIso.isBlank()) return false
+        val endsAt = parseInstant(state.endsAtIso) ?: return false
+        return !now.isBefore(endsAt)
+    }
+
+    /**
+     * Validates activation inputs and builds an active [CommitmentLockState].
+     * Prevents accidental permanent self-lockout when no duration and no Ed25519 public key are supplied.
+     */
+    fun validateAndBuildActivation(
+        publicKeyHex: String,
+        durationHours: Long?,
+        commitmentId: String,
+        now: Instant = Instant.now()
+    ): Result<CommitmentLockState> {
+        val cleanKey = publicKeyHex.trim().lowercase()
+        if (cleanKey.isNotEmpty() && !isValidPublicKeyHex(cleanKey)) {
+            return Result.failure(
+                IllegalArgumentException("Public key must be exactly 32 bytes (64 hex characters).")
+            )
+        }
+        if (durationHours != null && durationHours <= 0L) {
+            return Result.failure(
+                IllegalArgumentException("Commitment duration must be positive.")
+            )
+        }
+        if (durationHours == null && cleanKey.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Select a duration or provide a trusted contact Ed25519 public key to prevent permanent lockout."
+                )
+            )
+        }
+        val cleanId = commitmentId.trim()
+        if (cleanId.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Commitment ID cannot be empty."))
+        }
+        val endsAtIso = durationHours?.let { now.plus(Duration.ofHours(it)).toString() } ?: ""
+        return Result.success(
+            CommitmentLockState(
+                commitmentId = cleanId,
+                active = true,
+                trustedPublicKeyHex = cleanKey,
+                endsAtIso = endsAtIso,
+                temporaryReleaseUntilIso = "",
+                usedNonces = emptySet()
+            )
+        )
+    }
+
+    /**
+     * Clears an expired Commitment Lock so the user can return to Flexible Mode or start a new lock.
+     * Leaves active, unexpired locks untouched.
+     */
+    fun clearExpiredLock(
+        state: CommitmentLockState,
+        now: Instant = Instant.now()
+    ): CommitmentLockState {
+        if (!isExpired(state, now)) return state
+        return state.copy(
+            active = false,
+            endsAtIso = "",
+            temporaryReleaseUntilIso = "",
+            usedNonces = emptySet()
+        )
+    }
+
+    fun formatRemainingDuration(targetIso: String, now: Instant = Instant.now()): String? {
+        if (targetIso.isBlank()) return null
+        val target = parseInstant(targetIso) ?: return null
+        if (!now.isBefore(target)) return null
+        val totalMinutes = Duration.between(now, target).toMinutes()
+        if (totalMinutes <= 0L) return "<1m"
+        val days = totalMinutes / (24L * 60L)
+        val hours = (totalMinutes % (24L * 60L)) / 60L
+        val minutes = totalMinutes % 60L
+        return when {
+            days > 0L && hours > 0L -> "${days}d ${hours}h"
+            days > 0L -> "${days}d"
+            hours > 0L && minutes > 0L -> "${hours}h ${minutes}m"
+            hours > 0L -> "${hours}h"
+            else -> "${minutes}m"
+        }
+    }
+
+    fun describeStatus(
+        state: CommitmentLockState,
+        commitmentName: String = "",
+        now: Instant = Instant.now()
+    ): CommitmentLockStatus {
+        val label = commitmentName.trim().ifEmpty { "Focus Sprint" }
+        if (!state.active) {
+            return CommitmentLockStatus(
+                phase = CommitmentLockPhase.UNLOCKED,
+                effectivelyLocked = false,
+                remainingText = null,
+                summary = "Flexible Mode"
+            )
+        }
+        if (isExpired(state, now)) {
+            return CommitmentLockStatus(
+                phase = CommitmentLockPhase.EXPIRED,
+                effectivelyLocked = false,
+                remainingText = null,
+                summary = "EXPIRED ($label)"
+            )
+        }
+        val tempRemaining = formatRemainingDuration(state.temporaryReleaseUntilIso, now)
+        if (tempRemaining != null) {
+            return CommitmentLockStatus(
+                phase = CommitmentLockPhase.TEMPORARY_RELEASE,
+                effectivelyLocked = false,
+                remainingText = tempRemaining,
+                summary = "TEMP RELEASE ($tempRemaining left)"
+            )
+        }
+        val lockRemaining = formatRemainingDuration(state.endsAtIso, now)
+        val suffix = if (lockRemaining != null) " • $lockRemaining left" else " • until released"
+        return CommitmentLockStatus(
+            phase = CommitmentLockPhase.ACTIVE,
+            effectivelyLocked = true,
+            remainingText = lockRemaining,
+            summary = "ACTIVE ($label$suffix)"
+        )
     }
 
     fun canonicalize(payload: ReleaseTokenPayload): String {

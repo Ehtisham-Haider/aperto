@@ -595,14 +595,11 @@ private fun DashboardScreen(
                 Text("Schedule windows: ${state.scheduleWindows.count { it.enabled }} active / ${state.scheduleWindows.size} total")
                 val progress = GoalsEngine.buildProgressSummary(state.goals, state.tasks)
                 Text("Goals: ${progress.completedGoals}/${progress.totalGoals} • Milestones: ${progress.completedMilestones}/${progress.totalMilestones} • Tasks: ${progress.completedTasks}/${progress.totalTasks}")
-                Text(
-                    "Commitment Lock: " + when {
-                        effectivelyLocked -> "ACTIVE (${state.commitmentName})"
-                        state.commitmentLocked && state.temporaryReleaseUntilIso.isNotBlank() ->
-                            "TEMP RELEASE (until ${state.temporaryReleaseUntilIso})"
-                        else -> "Flexible Mode"
-                    }
+                val lockStatus = CommitmentLockVerifier.describeStatus(
+                    state.toCommitmentLockState(),
+                    state.commitmentName
                 )
+                Text("Commitment Lock: ${lockStatus.summary}")
             }
         }
         LocalAnalyticsCard(
@@ -1497,11 +1494,21 @@ private fun FiltersScreen(state: AndroidAppState, onUpdate: (AndroidAppState) ->
 private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppState) -> Unit) {
     var name by remember { mutableStateOf(state.commitmentName.ifEmpty { "Focus Sprint" }) }
     var pubkey by remember { mutableStateOf(state.trustedPublicKeyHex) }
+    var selectedDurationKey by remember { mutableStateOf("24h") }
     var tokenInput by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
 
-    val effectivelyLocked = state.isEffectivelyLocked()
+    val lockStatus = CommitmentLockVerifier.describeStatus(
+        state.toCommitmentLockState(),
+        state.commitmentName
+    )
+    val effectivelyLocked = lockStatus.effectivelyLocked
+    val isExpired = lockStatus.phase == CommitmentLockPhase.EXPIRED
+    val selectedDuration = CommitmentLockVerifier.DURATION_OPTIONS
+        .firstOrNull { it.key == selectedDurationKey }
+        ?: CommitmentLockVerifier.DURATION_OPTIONS[1]
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1511,14 +1518,24 @@ private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppSt
     ) {
         Text("Commitment Lock", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(
-            when {
-                effectivelyLocked ->
+            when (lockStatus.phase) {
+                CommitmentLockPhase.ACTIVE -> {
+                    val expiryNote = if (state.commitmentEndsAtIso.isNotBlank()) {
+                        " Expires ${state.commitmentEndsAtIso}${lockStatus.remainingText?.let { " ($it left)" } ?: ""}."
+                    } else {
+                        " No expiry set; requires a signed Ed25519 release token."
+                    }
                     "LOCKED: '${state.commitmentName}' (${state.commitmentId.ifBlank { "legacy" }}) is active. " +
-                        "Disabling shields or removing blocked rules is prevented in-app until released with a signed Ed25519 token."
-                state.commitmentLocked && state.temporaryReleaseUntilIso.isNotBlank() ->
-                    "TEMPORARY RELEASE ACTIVE until ${state.temporaryReleaseUntilIso}. The lock automatically resumes afterwards."
-                else ->
-                    "Lock your current rules during a focus commitment. Provide a trusted contact's Ed25519 public key (64 hex chars) generated off-device."
+                        "Disabling shields or removing blocked rules is prevented in-app until released.$expiryNote"
+                }
+                CommitmentLockPhase.TEMPORARY_RELEASE ->
+                    "TEMPORARY RELEASE ACTIVE until ${state.temporaryReleaseUntilIso}" +
+                        "${lockStatus.remainingText?.let { " ($it remaining)" } ?: ""}. The lock automatically resumes afterwards."
+                CommitmentLockPhase.EXPIRED ->
+                    "COMPLETED: '${state.commitmentName.ifBlank { "Focus Sprint" }}' expired at ${state.commitmentEndsAtIso}. " +
+                        "Clear this completed lock to return to Flexible Mode or start a new commitment."
+                CommitmentLockPhase.UNLOCKED ->
+                    "Lock your current rules during a focus commitment. Choose a duration or provide a trusted contact's Ed25519 public key (64 hex chars) generated off-device."
             }
         )
         OutlinedTextField(
@@ -1531,41 +1548,89 @@ private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppSt
         OutlinedTextField(
             value = pubkey,
             onValueChange = { pubkey = it },
-            label = { Text("Trusted Contact Ed25519 Public Key (64 hex chars)") },
+            label = { Text("Trusted Contact Ed25519 Public Key (optional with duration)") },
             enabled = !state.commitmentLocked,
             modifier = Modifier.fillMaxWidth()
         )
         if (!state.commitmentLocked) {
+            Text("Duration", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CommitmentLockVerifier.DURATION_OPTIONS.forEach { option ->
+                    FilterChip(
+                        selected = selectedDurationKey == option.key,
+                        onClick = { selectedDurationKey = option.key },
+                        label = { Text(option.label) }
+                    )
+                }
+            }
+            if (selectedDuration.hours == null && pubkey.trim().isEmpty()) {
+                Text(
+                    "Indefinite locks require a trusted contact Ed25519 public key so you cannot lock yourself out permanently.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             Button(
                 onClick = {
-                    val cleanKey = pubkey.trim().lowercase()
-                    if (cleanKey.isNotEmpty() && !CommitmentLockVerifier.isValidPublicKeyHex(cleanKey)) {
+                    val newId = "cmt-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    val activation = CommitmentLockVerifier.validateAndBuildActivation(
+                        publicKeyHex = pubkey,
+                        durationHours = selectedDuration.hours,
+                        commitmentId = newId
+                    )
+                    if (activation.isFailure) {
                         statusIsError = true
-                        statusMessage = "Public key must be exactly 32 bytes (64 hex characters)."
+                        statusMessage = activation.exceptionOrNull()?.message ?: "Invalid Commitment Lock settings."
                         return@Button
                     }
-                    val newId = "cmt-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    val built = activation.getOrThrow()
                     onUpdate(
                         state.copy(
-                            commitmentLocked = true,
-                            commitmentId = newId,
+                            commitmentLocked = built.active,
+                            commitmentId = built.commitmentId,
                             commitmentName = name.trim().ifEmpty { "Focus Sprint" },
-                            commitmentEndsAtIso = "",
-                            temporaryReleaseUntilIso = "",
-                            trustedPublicKeyHex = cleanKey,
-                            usedNonces = emptySet()
+                            commitmentEndsAtIso = built.endsAtIso,
+                            temporaryReleaseUntilIso = built.temporaryReleaseUntilIso,
+                            trustedPublicKeyHex = built.trustedPublicKeyHex,
+                            usedNonces = built.usedNonces
                         )
                     )
                     statusIsError = false
-                    statusMessage = "Commitment Lock activated ($newId)."
+                    statusMessage = "Commitment Lock activated ($newId, ${selectedDuration.label})."
                 },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Activate Commitment Lock") }
+        } else if (isExpired) {
+            Button(
+                onClick = {
+                    val cleared = CommitmentLockVerifier.clearExpiredLock(state.toCommitmentLockState())
+                    onUpdate(
+                        state.copy(
+                            commitmentLocked = cleared.active,
+                            commitmentEndsAtIso = cleared.endsAtIso,
+                            temporaryReleaseUntilIso = cleared.temporaryReleaseUntilIso,
+                            usedNonces = cleared.usedNonces
+                        )
+                    )
+                    statusIsError = false
+                    statusMessage = "Expired Commitment Lock cleared. Flexible Mode restored."
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Clear Expired Lock & Return to Flexible Mode") }
         } else {
             HorizontalDivider()
             Text("Apply Signed Release Token (Ed25519)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "Paste the single-use JSON release token signed by your trusted contact's Ed25519 private key.",
+                if (state.trustedPublicKeyHex.isBlank()) {
+                    "No trusted contact Ed25519 public key is registered. This lock will automatically unlock when its duration expires."
+                } else {
+                    "Paste the single-use JSON release token signed by your trusted contact's Ed25519 private key."
+                },
                 style = MaterialTheme.typography.bodySmall
             )
             OutlinedTextField(
@@ -1601,6 +1666,7 @@ private fun CommitmentLockScreen(state: AndroidAppState, onUpdate: (AndroidAppSt
                         tokenInput = ""
                     }
                 },
+                enabled = state.trustedPublicKeyHex.isNotBlank() && effectivelyLocked,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Verify & Apply Release Token") }
         }
